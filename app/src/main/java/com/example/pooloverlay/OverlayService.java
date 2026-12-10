@@ -5,22 +5,20 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.PointF;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.IBinder;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-
-import androidx.annotation.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,19 +26,13 @@ import java.util.List;
 public class OverlayService extends Service {
 
     private WindowManager wm;
-    private FrameLayout overlayRoot;
-    private PathCanvasView canvasView;
-    private WindowManager.LayoutParams overlayParams;
+    private TableView table;
+    private LinearLayout bar;
+    private TextView bubble;
+    private WindowManager.LayoutParams tableParams, barParams, bubbleParams;
+    private Button modeBtn;
+    private boolean editing = false;
 
-    private LinearLayout barView;
-    private WindowManager.LayoutParams barParams;
-
-    private TextView counterText;
-    private Button passTouchBtn;
-    private Button wallBtn;
-    private boolean touchPassEnabled = false;
-
-    @Nullable
     @Override
     public IBinder onBind(Intent intent) {
         return null;
@@ -51,384 +43,317 @@ public class OverlayService extends Service {
         super.onCreate();
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
+        tableParams = newParams(WindowManager.LayoutParams.MATCH_PARENT);
+        tableParams.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        table = new TableView(this);
 
-        overlayParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                windowType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-        );
-        overlayParams.gravity = Gravity.TOP | Gravity.START;
+        barParams = newParams(WindowManager.LayoutParams.WRAP_CONTENT);
+        bar = createBar();
 
-        overlayRoot = new FrameLayout(this);
-        canvasView = new PathCanvasView(this, this::updateCounter);
-        overlayRoot.addView(canvasView, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
-        wm.addView(overlayRoot, overlayParams);
+        bubbleParams = newParams(WindowManager.LayoutParams.WRAP_CONTENT);
+        bubbleParams.y = dp(120);
+        bubble = createBubble();
 
-        barParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                windowType,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-        );
-        barParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        barParams.y = 32;
-
-        barView = createControlBar();
-        wm.addView(barView, barParams);
-
-        updateCounter(0);
+        applyMode();
+        showPanel();
     }
 
-    private LinearLayout createControlBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(Color.argb(220, 22, 24, 28));
-        bar.setPadding(10, 6, 10, 6);
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
 
-        counterText = new TextView(this);
-        counterText.setTextColor(Color.WHITE);
-        counterText.setTextSize(12f);
-        counterText.setPadding(8, 0, 10, 0);
+    private WindowManager.LayoutParams newParams(int size) {
+        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                size, size, type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        return p;
+    }
 
-        Button clearBtn = new Button(this);
-        clearBtn.setText("مسح");
-        clearBtn.setTextSize(12f);
-        clearBtn.setOnClickListener(v -> canvasView.clearAll());
+    private Button addButton(LinearLayout parent, String text, View.OnClickListener action) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(11f);
+        b.setOnClickListener(action);
+        parent.addView(b, new LinearLayout.LayoutParams(dp(80), dp(42)));
+        return b;
+    }
 
-        Button restartBtn = new Button(this);
-        restartBtn.setText("إعادة");
-        restartBtn.setTextSize(12f);
-        restartBtn.setOnClickListener(v -> {
-            touchPassEnabled = false;
-            syncTouchFlag();
-            canvasView.clearAll();
+    private LinearLayout createBar() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setBackgroundColor(Color.argb(210, 22, 24, 28));
+
+        modeBtn = addButton(layout, "", v -> {
+            editing = !editing;
+            applyMode();
         });
-
-        wallBtn = new Button(this);
-        wallBtn.setText("أفقي");
-        wallBtn.setTextSize(12f);
-        wallBtn.setOnClickListener(v -> {
-            boolean nextVertical = !canvasView.isVerticalWall();
-            canvasView.setVerticalWall(nextVertical);
-            wallBtn.setText(nextVertical ? "عمودي" : "أفقي");
+        addButton(layout, table.cushionName(), v -> {
+            table.nextCushion();
+            ((Button) v).setText(table.cushionName());
         });
+        addButton(layout, "مسح", v -> table.clear());
+        addButton(layout, "إخفاء", v -> showBubble());
+        addButton(layout, "إغلاق", v -> stopSelf());
+        return layout;
+    }
 
-        passTouchBtn = new Button(this);
-        passTouchBtn.setTextSize(12f);
-        passTouchBtn.setOnClickListener(v -> {
-            touchPassEnabled = !touchPassEnabled;
-            syncTouchFlag();
-        });
+    private void applyMode() {
+        table.editing = editing;
+        if (editing) {
+            tableParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            tableParams.alpha = 1f;
+            modeBtn.setText("لعب");
+        } else {
+            // Android 12+ only passes touches through if the window alpha is at most 0.8
+            tableParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            tableParams.alpha = 0.8f;
+            modeBtn.setText("تعديل");
+        }
+        if (table.getParent() != null) {
+            wm.updateViewLayout(table, tableParams);
+        }
+        table.invalidate();
+    }
 
-        Button closeBtn = new Button(this);
-        closeBtn.setText("إغلاق");
-        closeBtn.setTextSize(12f);
-        closeBtn.setOnClickListener(v -> stopSelf());
+    private void showPanel() {
+        remove(bubble);
+        wm.addView(table, tableParams);
+        wm.addView(bar, barParams);
+    }
 
-        bar.addView(counterText);
-        bar.addView(clearBtn);
-        bar.addView(restartBtn);
-        bar.addView(wallBtn);
-        bar.addView(passTouchBtn);
-        bar.addView(closeBtn);
+    private void showBubble() {
+        remove(table);
+        remove(bar);
+        wm.addView(bubble, bubbleParams);
+    }
 
-        bar.setOnTouchListener(new View.OnTouchListener() {
+    private void remove(View v) {
+        if (v != null && v.getParent() != null) {
+            wm.removeView(v);
+        }
+    }
+
+    private TextView createBubble() {
+        TextView view = new TextView(this);
+        view.setText("8");
+        view.setTextColor(Color.WHITE);
+        view.setTextSize(18f);
+        view.setGravity(Gravity.CENTER);
+        view.setWidth(dp(46));
+        view.setHeight(dp(46));
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(Color.argb(220, 20, 20, 20));
+        circle.setStroke(dp(2), Color.WHITE);
+        view.setBackground(circle);
+
+        final int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+        view.setOnTouchListener(new View.OnTouchListener() {
             private int startX, startY;
-            private float downRawX, downRawY;
+            private float downX, downY;
+            private boolean moved;
 
             @Override
-            public boolean onTouch(View v, MotionEvent event) {
-                switch (event.getAction()) {
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        startX = barParams.x;
-                        startY = barParams.y;
-                        downRawX = event.getRawX();
-                        downRawY = event.getRawY();
+                        startX = bubbleParams.x;
+                        startY = bubbleParams.y;
+                        downX = e.getRawX();
+                        downY = e.getRawY();
+                        moved = false;
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        barParams.x = startX + (int) (event.getRawX() - downRawX);
-                        barParams.y = startY + (int) (event.getRawY() - downRawY);
-                        wm.updateViewLayout(barView, barParams);
+                        float dx = e.getRawX() - downX;
+                        float dy = e.getRawY() - downY;
+                        if (Math.hypot(dx, dy) > slop) {
+                            moved = true;
+                        }
+                        if (moved) {
+                            bubbleParams.x = startX + (int) dx;
+                            bubbleParams.y = startY + (int) dy;
+                            wm.updateViewLayout(v, bubbleParams);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!moved) {
+                            showPanel();
+                        }
                         return true;
                 }
                 return false;
             }
         });
-
-        syncTouchFlag();
-        return bar;
-    }
-
-    private void syncTouchFlag() {
-        if (touchPassEnabled) {
-            overlayParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            passTouchBtn.setText("تحكم");
-        } else {
-            overlayParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            passTouchBtn.setText("تمرير");
-        }
-        try {
-            wm.updateViewLayout(overlayRoot, overlayParams);
-        } catch (IllegalArgumentException ignored) {
-        }
-    }
-
-    private void updateCounter(int count) {
-        counterText.setText("نقاط: " + count + "/3");
+        return view;
     }
 
     @Override
     public void onDestroy() {
         super.onDestroy();
-        if (wm != null) {
-            if (overlayRoot != null) {
-                try {
-                    wm.removeView(overlayRoot);
-                } catch (IllegalArgumentException ignored) {
-                }
-            }
-            if (barView != null) {
-                try {
-                    wm.removeView(barView);
-                } catch (IllegalArgumentException ignored) {
-                }
-            }
-        }
+        remove(table);
+        remove(bar);
+        remove(bubble);
     }
 
-    public static class PathCanvasView extends View {
+    /** Points: first = ball, second = pocket. The rectangle marks where the ball centre bounces. */
+    static class TableView extends View {
 
-        public interface PointListener {
-            void onCountChanged(int count);
-        }
+        private final String[] names = {"حافة: أعلى", "حافة: أسفل", "حافة: يسار", "حافة: يمين", "مباشر"};
+        private int cushion = 0;
+        boolean editing = false;
 
-        private static final float GRAB_RADIUS = 48f;
-        private static final float BALL_RADIUS = 18f;
-        private static final float POCKET_RADIUS = 34f;
+        private final PointF topLeft = new PointF();
+        private final PointF bottomRight = new PointF();
+        private final List<PointF> points = new ArrayList<>();
+        private PointF dragged;
+        private float offsetX, offsetY;
 
-        private final List<PointF> pts = new ArrayList<>();
-        private final PointListener listener;
-        private int draggedIndex = -1;
-        private boolean verticalWall = false;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float unit;
 
-        private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint activeDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pocketCirclePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint statusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint shotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint reboundPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pocketLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-        public PathCanvasView(Context context, PointListener listener) {
+        TableView(Context context) {
             super(context);
-            this.listener = listener;
-
-            dotPaint.setColor(Color.YELLOW);
-            dotPaint.setStyle(Paint.Style.FILL);
-
-            activeDotPaint.setColor(Color.MAGENTA);
-            activeDotPaint.setStyle(Paint.Style.FILL);
-
-            pocketCirclePaint.setColor(Color.argb(90, 255, 255, 255));
-            pocketCirclePaint.setStyle(Paint.Style.STROKE);
-            pocketCirclePaint.setStrokeWidth(3f);
-
-            labelPaint.setColor(Color.WHITE);
-            labelPaint.setTextSize(32f);
-            labelPaint.setFakeBoldText(true);
-
-            statusPaint.setColor(Color.WHITE);
-            statusPaint.setTextSize(34f);
-            statusPaint.setFakeBoldText(true);
-
-            shotPaint.setColor(Color.CYAN);
-            shotPaint.setStrokeWidth(6f);
-            shotPaint.setStyle(Paint.Style.STROKE);
-            shotPaint.setPathEffect(new DashPathEffect(new float[]{22f, 14f}, 0f));
-
-            reboundPaint.setColor(Color.GREEN);
-            reboundPaint.setStrokeWidth(6f);
-            reboundPaint.setStyle(Paint.Style.STROKE);
-            reboundPaint.setPathEffect(new DashPathEffect(new float[]{22f, 14f}, 0f));
-
-            pocketLinePaint.setColor(Color.argb(180, 255, 215, 0));
-            pocketLinePaint.setStrokeWidth(4f);
-            pocketLinePaint.setStyle(Paint.Style.STROKE);
-            pocketLinePaint.setPathEffect(new DashPathEffect(new float[]{14f, 14f}, 0f));
+            unit = context.getResources().getDisplayMetrics().density;
         }
 
-        public void setVerticalWall(boolean verticalWall) {
-            this.verticalWall = verticalWall;
+        String cushionName() {
+            return names[cushion];
+        }
+
+        void nextCushion() {
+            cushion = (cushion + 1) % names.length;
             invalidate();
         }
 
-        public boolean isVerticalWall() {
-            return verticalWall;
+        void clear() {
+            points.clear();
+            dragged = null;
+            invalidate();
         }
 
         @Override
-        public boolean onTouchEvent(MotionEvent event) {
-            float x = event.getX();
-            float y = event.getY();
+        protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            topLeft.set(w * 0.2f, h * 0.2f);
+            bottomRight.set(w * 0.85f, h * 0.8f);
+            points.clear();
+        }
 
-            switch (event.getAction()) {
+        private boolean near(PointF p, float x, float y) {
+            return Math.hypot(p.x - x, p.y - y) < 30 * unit;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            float x = e.getX();
+            float y = e.getY();
+            switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN:
-                    if (pts.size() == 3) {
-                        draggedIndex = findClosestPoint(x, y);
-                        if (draggedIndex != -1) {
-                            pts.get(draggedIndex).set(x, y);
-                            invalidate();
-                            return true;
-                        }
-                        return false;
+                    dragged = null;
+                    for (PointF p : points) {
+                        if (near(p, x, y)) dragged = p;
                     }
-
-                    draggedIndex = findClosestPoint(x, y);
-                    if (draggedIndex != -1) {
-                        pts.get(draggedIndex).set(x, y);
-                        invalidate();
-                        return true;
+                    if (dragged == null && near(topLeft, x, y)) dragged = topLeft;
+                    if (dragged == null && near(bottomRight, x, y)) dragged = bottomRight;
+                    if (dragged == null && points.size() < 2) {
+                        dragged = new PointF(x, y);
+                        points.add(dragged);
                     }
-
-                    pts.add(new PointF(x, y));
-                    if (listener != null) {
-                        listener.onCountChanged(pts.size());
+                    if (dragged != null) {
+                        offsetX = dragged.x - x;
+                        offsetY = dragged.y - y;
                     }
                     invalidate();
                     return true;
-
                 case MotionEvent.ACTION_MOVE:
-                    if (draggedIndex != -1 && draggedIndex < pts.size()) {
-                        pts.get(draggedIndex).set(x, y);
+                    if (dragged != null) {
+                        dragged.set(x + offsetX, y + offsetY);
                         invalidate();
-                        return true;
                     }
-                    break;
-
+                    return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    draggedIndex = -1;
+                    dragged = null;
                     return true;
             }
-            return super.onTouchEvent(event);
+            return true;
         }
 
-        private int findClosestPoint(float x, float y) {
-            int idx = -1;
-            float best = GRAB_RADIUS;
-            for (int i = 0; i < pts.size(); i++) {
-                PointF p = pts.get(i);
-                float d = (float) Math.hypot(x - p.x, y - p.y);
-                if (d < best) {
-                    best = d;
-                    idx = i;
-                }
-            }
-            return idx;
+        private void line(Canvas c, PointF a, PointF b, int color) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2 * unit);
+            paint.setColor(color);
+            c.drawLine(a.x, a.y, b.x, b.y, paint);
         }
 
-        public void clearAll() {
-            pts.clear();
-            draggedIndex = -1;
-            if (listener != null) {
-                listener.onCountChanged(0);
+        private void circle(Canvas c, PointF p, float radius, int color) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2 * unit);
+            paint.setColor(color);
+            c.drawCircle(p.x, p.y, radius * unit, paint);
+        }
+
+        /** Mirrors the pocket across the cushion; returns null if there is no valid bounce. */
+        private PointF bouncePoint(PointF ball, PointF pocket) {
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+            boolean horizontal = cushion < 2;
+            float wall = cushion == 0 ? top : cushion == 1 ? bottom : cushion == 2 ? left : right;
+
+            float a = horizontal ? ball.y : ball.x;
+            float b = horizontal ? pocket.y : pocket.x;
+            float mirrored = 2 * wall - b;
+            if (Math.abs(mirrored - a) < 1f) return null;
+            float t = (wall - a) / (mirrored - a);
+            if (t < 0f || t > 1f) return null;
+
+            if (horizontal) {
+                float x = ball.x + t * (pocket.x - ball.x);
+                return x < left || x > right ? null : new PointF(x, wall);
             }
-            invalidate();
+            float y = ball.y + t * (pocket.y - ball.y);
+            return y < top || y > bottom ? null : new PointF(wall, y);
         }
 
         @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-
-            for (int i = 0; i < pts.size(); i++) {
-                PointF p = pts.get(i);
-                canvas.drawCircle(p.x, p.y, BALL_RADIUS, (i == draggedIndex) ? activeDotPaint : dotPaint);
-                if (i == 2) {
-                    canvas.drawCircle(p.x, p.y, POCKET_RADIUS, pocketCirclePaint);
-                }
-                canvas.drawText(String.valueOf(i + 1), p.x + 24f, p.y - 12f, labelPaint);
+        protected void onDraw(Canvas c) {
+            if (editing) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(unit);
+                paint.setColor(Color.WHITE);
+                c.drawRect(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y, paint);
+                circle(c, topLeft, 12, Color.WHITE);
+                circle(c, bottomRight, 12, Color.WHITE);
             }
 
-            float reflEndX = 0f, reflEndY = 0f;
-            boolean hasRebound = false;
+            if (points.size() > 0) circle(c, points.get(0), 11, Color.CYAN);
+            if (points.size() < 2) return;
 
-            if (pts.size() >= 2) {
-                PointF p1 = pts.get(0);
-                PointF p2 = pts.get(1);
+            PointF ball = points.get(0);
+            PointF pocket = points.get(1);
+            circle(c, pocket, 16, Color.YELLOW);
 
-                canvas.drawLine(p1.x, p1.y, p2.x, p2.y, shotPaint);
-
-                float dx = p2.x - p1.x;
-                float dy = p2.y - p1.y;
-                float reflDx = verticalWall ? -dx : dx;
-                float reflDy = verticalWall ? dy : -dy;
-
-                float norm = (float) Math.hypot(reflDx, reflDy);
-                if (norm > 0.001f) {
-                    float dynamicLength = Math.max(getWidth(), getHeight()) * 0.75f;
-                    reflEndX = p2.x + (reflDx / norm) * dynamicLength;
-                    reflEndY = p2.y + (reflDy / norm) * dynamicLength;
-                    hasRebound = true;
-                }
+            if (cushion == 4) {
+                line(c, ball, pocket, Color.CYAN);
+                return;
             }
-
-            if (pts.size() == 3 && hasRebound) {
-                PointF p2 = pts.get(1);
-                PointF p3 = pts.get(2);
-
-                canvas.drawLine(p2.x, p2.y, p3.x, p3.y, pocketLinePaint);
-
-                float distToPocket = pointToSegmentDistance(p3.x, p3.y, p2.x, p2.y, reflEndX, reflEndY);
-                float effectivePocketMargin = Math.max(4f, POCKET_RADIUS - BALL_RADIUS);
-
-                if (distToPocket <= effectivePocketMargin) {
-                    reboundPaint.setColor(Color.GREEN);
-                    canvas.drawText("المسار قريب من الحفرة", 36f, getHeight() - 80f, statusPaint);
-                } else {
-                    reboundPaint.setColor(Color.rgb(255, 90, 90));
-                    canvas.drawText("الارتداد بعيد عن الحفرة (" + Math.round(distToPocket) + "px)", 36f, getHeight() - 80f, statusPaint);
-                }
-            } else {
-                reboundPaint.setColor(Color.GREEN);
+            PointF hit = bouncePoint(ball, pocket);
+            if (hit == null) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.RED);
+                paint.setTextSize(14 * unit);
+                c.drawText("لا يوجد ارتداد من هذه الحافة", pocket.x, pocket.y - 24 * unit, paint);
+                return;
             }
-
-            if (hasRebound) {
-                PointF p2 = pts.get(1);
-                canvas.drawLine(p2.x, p2.y, reflEndX, reflEndY, reboundPaint);
-            }
-        }
-
-        private float pointToSegmentDistance(float px, float py, float x1, float y1, float x2, float y2) {
-            float vx = x2 - x1;
-            float vy = y2 - y1;
-            float wx = px - x1;
-            float wy = py - y1;
-
-            float c1 = vx * wx + vy * wy;
-            if (c1 <= 0f) {
-                return (float) Math.hypot(px - x1, py - y1);
-            }
-
-            float c2 = vx * vx + vy * vy;
-            if (c2 <= c1) {
-                return (float) Math.hypot(px - x2, py - y2);
-            }
-
-            float b = c1 / c2;
-            float projX = x1 + b * vx;
-            float projY = y1 + b * vy;
-            return (float) Math.hypot(px - projX, py - projY);
+            line(c, ball, hit, Color.CYAN);
+            line(c, hit, pocket, Color.GREEN);
+            circle(c, hit, 6, Color.RED);
         }
     }
 }
