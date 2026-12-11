@@ -54,113 +54,117 @@ public class OverlayService extends Service {
 
     private boolean openCvInitialized = false;
 
-    // استقبال إطارات الشاشة
+    // المهمة التي تنتظر الصورة، وتكون null عندما لا نلتقط شيئا
+    private Runnable pendingCapture;
+
+    private final Handler mainHandler =
+            new Handler(Looper.getMainLooper());
+
+    private final Runnable captureTimeout = this::finishCapture;
+
+    // تستقبل صورة واحدة فقط بعد كل طلب
     private final ImageReader.OnImageAvailableListener frameListener =
             reader -> {
 
-                        Image image = null;
+                Image image = null;
 
-                        try {
+                try {
 
-                            image = reader.acquireLatestImage();
+                    image = reader.acquireLatestImage();
 
-                            if (image == null) {
+                    if (image == null || pendingCapture == null) {
+                        return;
+                    }
 
-                                android.util.Log.w(
-                                        TAG,
-                                        "ACQUIRED_IMAGE_IS_NULL"
-                                );
+                    int frameW = image.getWidth();
+                    int frameH = image.getHeight();
 
-                                return;
-                            }
+                    Image.Plane plane = image.getPlanes()[0];
 
-                            int frameW = image.getWidth();
-                            int frameH = image.getHeight();
+                    int pixelStride = plane.getPixelStride();
+                    int rowPadding =
+                            plane.getRowStride() - pixelStride * frameW;
 
-                            Image.Plane plane =
-                                    image.getPlanes()[0];
+                    Bitmap padded = Bitmap.createBitmap(
+                            frameW + rowPadding / pixelStride,
+                            frameH,
+                            Bitmap.Config.ARGB_8888
+                    );
 
-                            int pixelStride =
-                                    plane.getPixelStride();
+                    ByteBuffer buffer = plane.getBuffer();
+                    buffer.rewind();
+                    padded.copyPixelsFromBuffer(buffer);
 
-                            int rowStride =
-                                    plane.getRowStride();
+                    Bitmap frame = Bitmap.createBitmap(
+                            padded, 0, 0, frameW, frameH
+                    );
 
-                            int rowPadding =
-                                    rowStride - pixelStride * frameW;
+                    if (padded != frame) {
+                        padded.recycle();
+                    }
 
-                            Bitmap padded = Bitmap.createBitmap(
-                                    frameW + rowPadding / pixelStride,
-                                    frameH,
-                                    Bitmap.Config.ARGB_8888
-                            );
+                    latestFrame = frame;
 
-                            ByteBuffer buffer =
-                                    plane.getBuffer();
+                    finishCapture();
 
-                            buffer.rewind();
+                } catch (Exception ex) {
 
-                            padded.copyPixelsFromBuffer(buffer);
+                    android.util.Log.e(TAG, "FRAME_PROCESSING_ERROR", ex);
 
-                            Bitmap frame = Bitmap.createBitmap(
-                                    padded,
-                                    0,
-                                    0,
-                                    frameW,
-                                    frameH
-                            );
+                } finally {
 
-                            if (padded != frame) {
-                                padded.recycle();
-                            }
+                    if (image != null) {
+                        image.close();
+                    }
+                }
+            };
 
-                            synchronized (this) {
+    // التقاط صورة واحدة ثم تنفيذ المهمة
+    private void captureFrame(Runnable done) {
 
-                                if (latestFrame != null &&
-                                        !latestFrame.isRecycled()) {
+        if (pendingCapture != null) {
+            return;
+        }
 
-                                    latestFrame.recycle();
-                                }
+        pendingCapture = done;
 
-                                latestFrame = frame;
-                            }
+        if (latestFrame != null) {
+            latestFrame.recycle();
+            latestFrame = null;
+        }
 
-                            debugFrameCount++;
+        if (virtualDisplay == null || imageReader == null) {
+            finishCapture();
+            return;
+        }
 
-                            long now =
-                                    System.currentTimeMillis();
+        // التخلص من أي صورة قديمة
+        Image old = imageReader.acquireLatestImage();
 
-                            if (now - lastFrameLogTime >= 2000) {
+        if (old != null) {
+            old.close();
+        }
 
-                                android.util.Log.d(
-                                        TAG,
-                                        "FRAME_RECEIVED #" +
-                                                debugFrameCount +
-                                                " SIZE=" +
-                                                frame.getWidth() +
-                                                "x" +
-                                                frame.getHeight()
-                                );
+        virtualDisplay.setSurface(imageReader.getSurface());
+        mainHandler.postDelayed(captureTimeout, 1000);
+    }
 
-                                lastFrameLogTime = now;
-                            }
+    // إيقاف الالتقاط ثم تنفيذ المهمة
+    private void finishCapture() {
 
-                        } catch (Exception ex) {
+        mainHandler.removeCallbacks(captureTimeout);
 
-                            android.util.Log.e(
-                                    TAG,
-                                    "FRAME_PROCESSING_ERROR",
-                                    ex
-                            );
+        if (virtualDisplay != null) {
+            virtualDisplay.setSurface(null);
+        }
 
-                        } finally {
+        Runnable done = pendingCapture;
 
-                            if (image != null) {
-                                image.close();
-                            }
-                        }
-
-                    };
+        if (done != null) {
+            done.run();
+            pendingCapture = null;
+        }
+    }
 
     // عند تدوير الشاشة: تغيير حجم الالتقاط ليطابقها
     @Override
@@ -213,7 +217,7 @@ public class OverlayService extends Service {
                 m.densityDpi
         );
 
-        virtualDisplay.setSurface(imageReader.getSurface());
+        virtualDisplay.setSurface(null);
 
         if (old != null) {
             old.close();
@@ -486,7 +490,7 @@ public class OverlayService extends Service {
                             density,
                             DisplayManager
                                     .VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                            imageReader.getSurface(),
+                            null,
                             null,
                             handler
                     );
@@ -857,13 +861,13 @@ public class OverlayService extends Service {
         }
     }
 
-    // إخفاء رسوماتنا ثم البحث عن الطاولة في الشاشة
+    // إخفاء رسوماتنا ثم التقاط صورة والبحث عن الطاولة
     private void autoTable() {
 
         table.setVisibility(View.INVISIBLE);
         bar.setVisibility(View.INVISIBLE);
 
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        mainHandler.postDelayed(() -> captureFrame(() -> {
 
             android.graphics.Rect found = findTable();
 
@@ -880,10 +884,10 @@ public class OverlayService extends Service {
                 ).show();
             }
 
-        }, 400);
+        }), 400);
     }
 
-    // حواف القماش: أقرب خط مستقيم طويل إلى الداخل من كل جهة
+    // الطاولة: من وسط الشاشة نحو الخارج حتى حافة الوسادة اللامعة
     private android.graphics.Rect findTable() {
 
         if (!openCvInitialized) {
@@ -903,9 +907,6 @@ public class OverlayService extends Service {
 
         Mat source = new Mat();
         Mat gray = new Mat();
-        Mat edges = new Mat();
-        Mat vertical = new Mat();
-        Mat horizontal = new Mat();
 
         try {
 
@@ -919,34 +920,27 @@ public class OverlayService extends Service {
             }
 
             Imgproc.cvtColor(source, gray, Imgproc.COLOR_RGBA2GRAY);
-            Imgproc.Canny(gray, edges, 20, 60);
 
-            Imgproc.morphologyEx(
-                    edges,
-                    vertical,
-                    Imgproc.MORPH_OPEN,
-                    Imgproc.getStructuringElement(
-                            Imgproc.MORPH_RECT,
-                            new Size(1, h / 12)
-                    )
-            );
+            byte[] pixels = new byte[w * h];
+            gray.get(0, 0, pixels);
 
-            Imgproc.morphologyEx(
-                    edges,
-                    horizontal,
-                    Imgproc.MORPH_OPEN,
-                    Imgproc.getStructuringElement(
-                            Imgproc.MORPH_RECT,
-                            new Size(w / 12, 1)
-                    )
-            );
+            // متوسط الإضاءة لكل عمود ولكل سطر (الوسيط يتجاهل الكرات والخطوط)
+            int[] columns = profile(pixels, w, h, true);
+            int[] rows = profile(pixels, w, h, false);
 
-            int left = findLine(vertical, true, w / 5, 0, h);
-            int right = findLine(vertical, true, w * 4 / 5, w - 1, h);
-            int top = findLine(horizontal, false, h * 3 / 10, 0, w);
-            int bottom = findLine(horizontal, false, h * 7 / 10, h - 1, w);
+            int left = findEdge(columns, w / 5, 0);
+            int right = findEdge(columns, w * 4 / 5, w - 1);
+            int top = findEdge(rows, h * 3 / 10, 0);
+            int bottom = findEdge(rows, h * 7 / 10, h - 1);
 
             if (left < 0 || right < 0 || top < 0 || bottom < 0) {
+                return null;
+            }
+
+            // أبعاد ثابتة: طول طاولة البلياردو ضعف عرضها
+            double shape = (double) (right - left) / (bottom - top);
+
+            if (shape < 1.9 || shape > 2.1) {
                 return null;
             }
 
@@ -961,32 +955,57 @@ public class OverlayService extends Service {
 
             source.release();
             gray.release();
-            edges.release();
-            vertical.release();
-            horizontal.release();
             frame.recycle();
         }
     }
 
-    // يبحث من الداخل (from) نحو حافة الشاشة (to)
-    private int findLine(
-            Mat lines,
-            boolean column,
-            int from,
-            int to,
-            int length) {
+    private static int[] profile(
+            byte[] pixels, int w, int h, boolean columns) {
+
+        int[] result = new int[columns ? w : h];
+
+        for (int i = 0; i < result.length; i++) {
+
+            List<Integer> values = new ArrayList<>();
+
+            if (columns) {
+                for (int y = h * 35 / 100; y < h * 65 / 100; y += 4) {
+                    values.add(pixels[y * w + i] & 255);
+                }
+            } else {
+                for (int x = w * 20 / 100; x < w * 40 / 100; x += 4) {
+                    values.add(pixels[i * w + x] & 255);
+                }
+                for (int x = w * 60 / 100; x < w * 80 / 100; x += 4) {
+                    values.add(pixels[i * w + x] & 255);
+                }
+            }
+
+            java.util.Collections.sort(values);
+            result[i] = values.get(values.size() / 2);
+        }
+
+        return result;
+    }
+
+    // أول ارتفاع قوي في الإضاءة عند الابتعاد عن وسط الطاولة
+    private static int findEdge(int[] p, int from, int to) {
 
         int step = to > from ? 1 : -1;
+        int gap = Math.max(5, p.length / 200);
 
-        for (int i = from; i != to; i += step) {
+        for (int i = from;
+             i + gap * step >= 0 && i + gap * step < p.length;
+             i += step) {
 
-            Mat part = column ? lines.col(i) : lines.row(i);
+            if (p[i + gap * step] - p[i] > 40) {
 
-            int count = org.opencv.core.Core.countNonZero(part);
+                for (int k = 0;
+                     k < gap && p[i + step] - p[i] < 8;
+                     k++) {
+                    i += step;
+                }
 
-            part.release();
-
-            if (count > length * 0.45f) {
                 return i;
             }
         }
@@ -1535,11 +1554,7 @@ public class OverlayService extends Service {
                             y >= Math.min(topLeft.y, bottomRight.y) &&
                             y <= Math.max(topLeft.y, bottomRight.y)) {
 
-                        dragged = findBall(x, y);
-
-                        if (dragged != null) {
-                            points.add(dragged);
-                        }
+                        requestBall(x, y);
                     }
 
                     if (dragged != null) {
@@ -1614,36 +1629,44 @@ public class OverlayService extends Service {
             return best;
         }
 
-        // أقرب كرة إلى الإصبع، وإلا لا شيء
-        private PointF findBall(float x, float y) {
+        // التقاط صورة لحظة الضغط ثم وضع الدائرة على أقرب كرة
+        private void requestBall(float x, float y) {
 
-            if (getContext() instanceof OverlayService) {
+            if (!(getContext() instanceof OverlayService)) {
+                return;
+            }
+
+            OverlayService service = (OverlayService) getContext();
+
+            service.captureFrame(() -> {
 
                 int[] loc = new int[2];
                 getLocationOnScreen(loc);
 
-                PointF found =
-                        ((OverlayService) getContext()).detectCenter(
-                                loc[0] + x,
-                                loc[1] + y,
-                                Math.abs(bottomRight.x - topLeft.x)
-                        );
+                PointF found = service.detectCenter(
+                        loc[0] + x,
+                        loc[1] + y,
+                        Math.abs(bottomRight.x - topLeft.x)
+                );
 
-                if (found != null) {
-                    return new PointF(
+                if (found == null) {
+
+                    Toast.makeText(
+                            service,
+                            "لا توجد كرة هنا",
+                            Toast.LENGTH_SHORT
+                    ).show();
+
+                } else if (points.size() < 2) {
+
+                    points.add(new PointF(
                             found.x - loc[0],
                             found.y - loc[1]
-                    );
+                    ));
+
+                    invalidate();
                 }
-
-                Toast.makeText(
-                        getContext(),
-                        "لا توجد كرة هنا",
-                        Toast.LENGTH_SHORT
-                ).show();
-            }
-
-            return null;
+            });
         }
 
         private void line(
