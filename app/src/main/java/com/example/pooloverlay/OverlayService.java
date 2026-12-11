@@ -17,8 +17,6 @@ import android.widget.*;
 
 import org.opencv.android.OpenCVLoader;
 import org.opencv.core.Mat;
-import org.opencv.core.MatOfPoint2f;
-import org.opencv.core.Point;
 import org.opencv.core.Size;
 import org.opencv.imgproc.Imgproc;
 
@@ -27,6 +25,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class OverlayService extends Service {
+
+    private static final String TAG = "POOL_DEBUG";
+    private static final String CHANNEL_ID = "pool_capture";
 
     private WindowManager wm;
     private TableView table;
@@ -41,7 +42,9 @@ public class OverlayService extends Service {
     private ImageReader imageReader;
     private Bitmap latestFrame;
 
-    private static final String CHANNEL_ID = "pool_capture";
+    // متغيرات تشخيص استقبال الصور
+    private int debugFrameCount = 0;
+    private long lastFrameLogTime = 0;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -51,6 +54,8 @@ public class OverlayService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+
+        android.util.Log.d(TAG, "SERVICE_CREATED");
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
@@ -72,11 +77,17 @@ public class OverlayService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
 
+        android.util.Log.d(TAG, "SERVICE_START_COMMAND");
+
         if (intent != null && intent.hasExtra("projectionData")) {
 
-            int resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED);
+            int resultCode = intent.getIntExtra(
+                    "resultCode",
+                    Activity.RESULT_CANCELED
+            );
 
             Intent data;
+
             if (Build.VERSION.SDK_INT >= 33) {
                 data = intent.getParcelableExtra("projectionData", Intent.class);
             } else {
@@ -84,6 +95,9 @@ public class OverlayService extends Service {
             }
 
             if (data != null) {
+
+                android.util.Log.d(TAG, "PROJECTION_DATA_RECEIVED");
+
                 startCaptureForeground();
 
                 MediaProjectionManager manager =
@@ -93,9 +107,18 @@ public class OverlayService extends Service {
                 projection = manager.getMediaProjection(resultCode, data);
 
                 if (projection != null) {
+                    android.util.Log.d(TAG, "MEDIA_PROJECTION_CREATED");
                     startScreenCapture();
+                } else {
+                    android.util.Log.e(TAG, "MEDIA_PROJECTION_IS_NULL");
                 }
+
+            } else {
+                android.util.Log.e(TAG, "PROJECTION_DATA_IS_NULL");
             }
+
+        } else {
+            android.util.Log.e(TAG, "NO_PROJECTION_DATA_IN_INTENT");
         }
 
         return START_NOT_STICKY;
@@ -144,93 +167,150 @@ public class OverlayService extends Service {
 
     private void startScreenCapture() {
 
-        android.util.DisplayMetrics metrics =
-                new android.util.DisplayMetrics();
+        android.util.Log.d(TAG, "CAPTURE_STARTING");
 
-        wm.getDefaultDisplay().getRealMetrics(metrics);
+        try {
 
-        int width = metrics.widthPixels;
-        int height = metrics.heightPixels;
-        int density = metrics.densityDpi;
+            android.util.DisplayMetrics metrics =
+                    new android.util.DisplayMetrics();
 
-        imageReader = ImageReader.newInstance(
-                width,
-                height,
-                android.graphics.PixelFormat.RGBA_8888,
-                2
-        );
+            wm.getDefaultDisplay().getRealMetrics(metrics);
 
-        Handler handler = new Handler(Looper.getMainLooper());
+            int width = metrics.widthPixels;
+            int height = metrics.heightPixels;
+            int density = metrics.densityDpi;
 
-        imageReader.setOnImageAvailableListener(reader -> {
+            android.util.Log.d(
+                    TAG,
+                    "SCREEN_SIZE=" + width + "x" + height +
+                    " DENSITY=" + density
+            );
 
-            Image image = reader.acquireLatestImage();
+            imageReader = ImageReader.newInstance(
+                    width,
+                    height,
+                    android.graphics.PixelFormat.RGBA_8888,
+                    2
+            );
 
-            if (image == null) return;
+            Handler handler = new Handler(Looper.getMainLooper());
 
-            try {
-                Image.Plane plane = image.getPlanes()[0];
+            imageReader.setOnImageAvailableListener(reader -> {
 
-                int pixelStride = plane.getPixelStride();
-                int rowStride = plane.getRowStride();
+                Image image = reader.acquireLatestImage();
 
-                int rowPadding = rowStride - pixelStride * width;
+                if (image == null) {
+                    android.util.Log.w(TAG, "ACQUIRED_IMAGE_IS_NULL");
+                    return;
+                }
 
-                Bitmap padded = Bitmap.createBitmap(
-                        width + rowPadding / pixelStride,
-                        height,
-                        Bitmap.Config.ARGB_8888
-                );
+                try {
 
-                ByteBuffer buffer = plane.getBuffer();
-                padded.copyPixelsFromBuffer(buffer);
+                    Image.Plane plane = image.getPlanes()[0];
 
-                Bitmap frame = Bitmap.createBitmap(
-                        padded, 0, 0, width, height
-                );
+                    int pixelStride = plane.getPixelStride();
+                    int rowStride = plane.getRowStride();
 
-                synchronized (this) {
-                    if (latestFrame != null) {
-                        latestFrame.recycle();
+                    int rowPadding = rowStride - pixelStride * width;
+
+                    Bitmap padded = Bitmap.createBitmap(
+                            width + rowPadding / pixelStride,
+                            height,
+                            Bitmap.Config.ARGB_8888
+                    );
+
+                    ByteBuffer buffer = plane.getBuffer();
+                    padded.copyPixelsFromBuffer(buffer);
+
+                    Bitmap frame = Bitmap.createBitmap(
+                            padded, 0, 0, width, height
+                    );
+
+                    synchronized (this) {
+
+                        if (latestFrame != null) {
+                            latestFrame.recycle();
+                        }
+
+                        latestFrame = frame;
                     }
-                    latestFrame = frame;
+
+                    if (padded != frame) {
+                        padded.recycle();
+                    }
+
+                    debugFrameCount++;
+
+                    long now = System.currentTimeMillis();
+
+                    if (now - lastFrameLogTime >= 2000) {
+
+                        android.util.Log.d(
+                                TAG,
+                                "FRAME_RECEIVED #" + debugFrameCount +
+                                " SIZE=" + frame.getWidth() +
+                                "x" + frame.getHeight()
+                        );
+
+                        lastFrameLogTime = now;
+                    }
+
+                } catch (Exception ex) {
+
+                    android.util.Log.e(
+                            TAG,
+                            "FRAME_PROCESSING_ERROR",
+                            ex
+                    );
+
+                } finally {
+                    image.close();
                 }
 
-                if (padded != frame) {
-                    padded.recycle();
-                }
+            }, handler);
 
-            } catch (Exception ex) {
-                ex.printStackTrace();
-            } finally {
-                image.close();
+            projection.registerCallback(
+                    new MediaProjection.Callback() {
+
+                        @Override
+                        public void onStop() {
+                            android.util.Log.e(TAG, "PROJECTION_STOPPED");
+                            stopCapture();
+                        }
+                    },
+                    handler
+            );
+
+            virtualDisplay = projection.createVirtualDisplay(
+                    "PoolOverlayCapture",
+                    width,
+                    height,
+                    density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(),
+                    null,
+                    handler
+            );
+
+            if (virtualDisplay != null) {
+                android.util.Log.d(TAG, "VIRTUAL_DISPLAY_CREATED");
+            } else {
+                android.util.Log.e(TAG, "VIRTUAL_DISPLAY_IS_NULL");
             }
 
-        }, handler);
+        } catch (Exception ex) {
 
-        projection.registerCallback(
-                new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        stopCapture();
-                    }
-                },
-                handler
-        );
-
-        virtualDisplay = projection.createVirtualDisplay(
-                "PoolOverlayCapture",
-                width,
-                height,
-                density,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.getSurface(),
-                null,
-                handler
-        );
+            android.util.Log.e(
+                    TAG,
+                    "CAPTURE_START_ERROR",
+                    ex
+            );
+        }
     }
 
     private void stopCapture() {
+
+        android.util.Log.d(TAG, "STOP_CAPTURE_CALLED");
 
         if (virtualDisplay != null) {
             virtualDisplay.release();
@@ -243,6 +323,7 @@ public class OverlayService extends Service {
         }
 
         synchronized (this) {
+
             if (latestFrame != null) {
                 latestFrame.recycle();
                 latestFrame = null;
@@ -252,25 +333,59 @@ public class OverlayService extends Service {
 
     private PointF detectCenter(float x, float y) {
 
-        if (!OpenCVLoader.initLocal()) {
+        android.util.Log.d(
+                TAG,
+                "DETECT_START X=" + x + " Y=" + y
+        );
+
+        boolean openCvReady;
+
+        try {
+            openCvReady = OpenCVLoader.initLocal();
+        } catch (Exception ex) {
+            android.util.Log.e(TAG, "OPENCV_INIT_ERROR", ex);
             return null;
         }
+
+        if (!openCvReady) {
+            android.util.Log.e(TAG, "OPENCV_INIT_FAILED");
+            return null;
+        }
+
+        android.util.Log.d(TAG, "OPENCV_READY");
 
         Bitmap frame;
 
         synchronized (this) {
-            if (latestFrame == null || latestFrame.isRecycled()) {
+
+            if (latestFrame == null) {
+                android.util.Log.e(TAG, "DETECT_FAILED: NO_FRAME_RECEIVED");
+                return null;
+            }
+
+            if (latestFrame.isRecycled()) {
+                android.util.Log.e(TAG, "DETECT_FAILED: FRAME_RECYCLED");
                 return null;
             }
 
             frame = latestFrame.copy(Bitmap.Config.ARGB_8888, false);
         }
 
-        if (frame == null) return null;
+        if (frame == null) {
+            android.util.Log.e(TAG, "DETECT_FAILED: FRAME_COPY_FAILED");
+            return null;
+        }
+
+        android.util.Log.d(
+                TAG,
+                "DETECT_FRAME_SIZE=" +
+                frame.getWidth() + "x" + frame.getHeight()
+        );
 
         Mat source = new Mat();
         Mat gray = new Mat();
         Mat circles = new Mat();
+        Mat region = null;
 
         try {
 
@@ -286,11 +401,25 @@ public class OverlayService extends Service {
             int right = Math.min(source.cols(), cx + radius);
             int bottom = Math.min(source.rows(), cy + radius);
 
+            android.util.Log.d(
+                    TAG,
+                    "DETECT_ROI left=" + left +
+                    " top=" + top +
+                    " right=" + right +
+                    " bottom=" + bottom
+            );
+
             if (right <= left || bottom <= top) {
+
+                android.util.Log.e(
+                        TAG,
+                        "DETECT_FAILED: INVALID_REGION"
+                );
+
                 return null;
             }
 
-            Mat region = source.submat(top, bottom, left, right);
+            region = source.submat(top, bottom, left, right);
 
             Imgproc.cvtColor(
                     region,
@@ -317,10 +446,17 @@ public class OverlayService extends Service {
                     65
             );
 
+            int circleCount = circles.cols();
+
+            android.util.Log.d(
+                    TAG,
+                    "CIRCLES_FOUND=" + circleCount
+            );
+
             double bestDistance = Double.MAX_VALUE;
             PointF best = null;
 
-            for (int i = 0; i < circles.cols(); i++) {
+            for (int i = 0; i < circleCount; i++) {
 
                 double[] circle = circles.get(0, i);
 
@@ -329,9 +465,20 @@ public class OverlayService extends Service {
                 float foundX = (float) (circle[0] + left);
                 float foundY = (float) (circle[1] + top);
 
+                float foundRadius = (float) circle[2];
+
                 double distance = Math.hypot(
                         foundX - x,
                         foundY - y
+                );
+
+                android.util.Log.d(
+                        TAG,
+                        "CIRCLE #" + i +
+                        " X=" + foundX +
+                        " Y=" + foundY +
+                        " R=" + foundRadius +
+                        " DISTANCE=" + distance
                 );
 
                 if (distance < bestDistance && distance < 90) {
@@ -341,15 +488,41 @@ public class OverlayService extends Service {
                 }
             }
 
-            region.release();
+            if (best != null) {
+
+                android.util.Log.d(
+                        TAG,
+                        "DETECT_SUCCESS CENTER_X=" + best.x +
+                        " CENTER_Y=" + best.y +
+                        " DISTANCE=" + bestDistance
+                );
+
+            } else {
+
+                android.util.Log.e(
+                        TAG,
+                        "DETECT_FAILED: NO_CIRCLE_NEAR_TAP"
+                );
+            }
 
             return best;
 
         } catch (Exception ex) {
-            ex.printStackTrace();
+
+            android.util.Log.e(
+                    TAG,
+                    "DETECTION_EXCEPTION",
+                    ex
+            );
+
             return null;
 
         } finally {
+
+            if (region != null) {
+                region.release();
+            }
+
             source.release();
             gray.release();
             circles.release();
@@ -427,6 +600,7 @@ public class OverlayService extends Service {
         table.editing = editing;
 
         if (editing) {
+
             tableParams.flags &=
                     ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
 
@@ -451,13 +625,20 @@ public class OverlayService extends Service {
 
     private void showPanel() {
         remove(bubble);
-        if (table.getParent() == null) wm.addView(table, tableParams);
-        if (bar.getParent() == null) wm.addView(bar, barParams);
+
+        if (table.getParent() == null) {
+            wm.addView(table, tableParams);
+        }
+
+        if (bar.getParent() == null) {
+            wm.addView(bar, barParams);
+        }
     }
 
     private void showBubble() {
         remove(table);
         remove(bar);
+
         if (bubble.getParent() == null) {
             wm.addView(bubble, bubbleParams);
         }
@@ -540,7 +721,11 @@ public class OverlayService extends Service {
 
     @Override
     public void onDestroy() {
+
+        android.util.Log.d(TAG, "SERVICE_DESTROYED");
+
         stopCapture();
+
         if (projection != null) {
             projection.stop();
             projection = null;
@@ -585,6 +770,7 @@ public class OverlayService extends Service {
 
         TableView(Context context) {
             super(context);
+
             unit = context.getResources()
                     .getDisplayMetrics().density;
         }
@@ -696,16 +882,68 @@ public class OverlayService extends Service {
                                 OverlayService service =
                                         (OverlayService) getContext();
 
+                                // تحويل إحداثيات النافذة إلى إحداثيات الشاشة
+                                int[] screenLocation = new int[2];
+                                getLocationOnScreen(screenLocation);
+
+                                float screenX =
+                                        screenLocation[0] + downX;
+
+                                float screenY =
+                                        screenLocation[1] + downY;
+
+                                android.util.Log.d(
+                                        TAG,
+                                        "TAP_LOCAL x=" + downX +
+                                        " y=" + downY
+                                );
+
+                                android.util.Log.d(
+                                        TAG,
+                                        "VIEW_SCREEN_LOCATION x=" +
+                                        screenLocation[0] +
+                                        " y=" + screenLocation[1]
+                                );
+
+                                android.util.Log.d(
+                                        TAG,
+                                        "TAP_SCREEN x=" + screenX +
+                                        " y=" + screenY
+                                );
+
                                 PointF detected =
-                                        service.detectCenter(downX, downY);
+                                        service.detectCenter(screenX, screenY);
 
                                 if (detected != null) {
-                                    touchPoint.set(
-                                            detected.x,
-                                            detected.y
+
+                                    float localX =
+                                            detected.x - screenLocation[0];
+
+                                    float localY =
+                                            detected.y - screenLocation[1];
+
+                                    touchPoint.set(localX, localY);
+
+                                    android.util.Log.d(
+                                            TAG,
+                                            "POINT_UPDATED_LOCAL x=" +
+                                            localX + " y=" + localY
+                                    );
+
+                                } else {
+
+                                    android.util.Log.e(
+                                            TAG,
+                                            "POINT_NOT_UPDATED: DETECTION_NULL"
                                     );
                                 }
                             }
+                        } else {
+
+                            android.util.Log.w(
+                                    TAG,
+                                    "TAP_OUTSIDE_TABLE"
+                            );
                         }
                     }
 
@@ -715,6 +953,7 @@ public class OverlayService extends Service {
                     return true;
 
                 case MotionEvent.ACTION_CANCEL:
+
                     dragged = null;
                     touchPoint = null;
                     return true;
