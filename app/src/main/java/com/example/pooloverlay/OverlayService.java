@@ -33,18 +33,27 @@ public class OverlayService extends Service {
     private TableView table;
     private LinearLayout bar;
     private TextView bubble;
-    private WindowManager.LayoutParams tableParams, barParams, bubbleParams;
+
+    private WindowManager.LayoutParams tableParams;
+    private WindowManager.LayoutParams barParams;
+    private WindowManager.LayoutParams bubbleParams;
+
     private Button modeBtn;
     private boolean editing = false;
 
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
+
     private Bitmap latestFrame;
 
-    // متغيرات تشخيص استقبال الصور
     private int debugFrameCount = 0;
     private long lastFrameLogTime = 0;
+
+    private int captureWidth;
+    private int captureHeight;
+
+    private boolean openCvInitialized = false;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -59,15 +68,27 @@ public class OverlayService extends Service {
 
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
 
-        tableParams = newParams(WindowManager.LayoutParams.MATCH_PARENT);
-        tableParams.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        tableParams = newParams(
+                WindowManager.LayoutParams.MATCH_PARENT
+        );
+
+        tableParams.flags |=
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+
         table = new TableView(this);
 
-        barParams = newParams(WindowManager.LayoutParams.WRAP_CONTENT);
+        barParams = newParams(
+                WindowManager.LayoutParams.WRAP_CONTENT
+        );
+
         bar = createBar();
 
-        bubbleParams = newParams(WindowManager.LayoutParams.WRAP_CONTENT);
+        bubbleParams = newParams(
+                WindowManager.LayoutParams.WRAP_CONTENT
+        );
+
         bubbleParams.y = dp(120);
+
         bubble = createBubble();
 
         applyMode();
@@ -75,11 +96,15 @@ public class OverlayService extends Service {
     }
 
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
+    public int onStartCommand(
+            Intent intent,
+            int flags,
+            int startId) {
 
         android.util.Log.d(TAG, "SERVICE_START_COMMAND");
 
-        if (intent != null && intent.hasExtra("projectionData")) {
+        if (intent != null &&
+                intent.hasExtra("projectionData")) {
 
             int resultCode = intent.getIntExtra(
                     "resultCode",
@@ -89,36 +114,81 @@ public class OverlayService extends Service {
             Intent data;
 
             if (Build.VERSION.SDK_INT >= 33) {
-                data = intent.getParcelableExtra("projectionData", Intent.class);
+
+                data = intent.getParcelableExtra(
+                        "projectionData",
+                        Intent.class
+                );
+
             } else {
-                data = intent.getParcelableExtra("projectionData");
+
+                data = intent.getParcelableExtra(
+                        "projectionData"
+                );
             }
 
             if (data != null) {
 
-                android.util.Log.d(TAG, "PROJECTION_DATA_RECEIVED");
+                android.util.Log.d(
+                        TAG,
+                        "PROJECTION_DATA_RECEIVED"
+                );
 
                 startCaptureForeground();
 
                 MediaProjectionManager manager =
                         (MediaProjectionManager)
-                                getSystemService(MEDIA_PROJECTION_SERVICE);
+                                getSystemService(
+                                        MEDIA_PROJECTION_SERVICE
+                                );
 
-                projection = manager.getMediaProjection(resultCode, data);
+                try {
 
-                if (projection != null) {
-                    android.util.Log.d(TAG, "MEDIA_PROJECTION_CREATED");
-                    startScreenCapture();
-                } else {
-                    android.util.Log.e(TAG, "MEDIA_PROJECTION_IS_NULL");
+                    projection = manager.getMediaProjection(
+                            resultCode,
+                            data
+                    );
+
+                    if (projection != null) {
+
+                        android.util.Log.d(
+                                TAG,
+                                "MEDIA_PROJECTION_CREATED"
+                        );
+
+                        startScreenCapture();
+
+                    } else {
+
+                        android.util.Log.e(
+                                TAG,
+                                "MEDIA_PROJECTION_IS_NULL"
+                        );
+                    }
+
+                } catch (Exception ex) {
+
+                    android.util.Log.e(
+                            TAG,
+                            "PROJECTION_CREATION_ERROR",
+                            ex
+                    );
                 }
 
             } else {
-                android.util.Log.e(TAG, "PROJECTION_DATA_IS_NULL");
+
+                android.util.Log.e(
+                        TAG,
+                        "PROJECTION_DATA_IS_NULL"
+                );
             }
 
         } else {
-            android.util.Log.e(TAG, "NO_PROJECTION_DATA_IN_INTENT");
+
+            android.util.Log.e(
+                    TAG,
+                    "NO_PROJECTION_DATA_IN_INTENT"
+            );
         }
 
         return START_NOT_STICKY;
@@ -127,40 +197,58 @@ public class OverlayService extends Service {
     private void startCaptureForeground() {
 
         NotificationManager nm =
-                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                (NotificationManager)
+                        getSystemService(NOTIFICATION_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Pool screen capture",
-                    NotificationManager.IMPORTANCE_LOW
-            );
+
+            NotificationChannel channel =
+                    new NotificationChannel(
+                            CHANNEL_ID,
+                            "Pool screen capture",
+                            NotificationManager.IMPORTANCE_LOW
+                    );
+
             nm.createNotificationChannel(channel);
         }
 
         Notification notification;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            notification = new Notification.Builder(this, CHANNEL_ID)
+
+            notification = new Notification.Builder(
+                    this,
+                    CHANNEL_ID
+            )
                     .setContentTitle("Pool Overlay")
                     .setContentText("التقاط الشاشة نشط")
-                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setSmallIcon(
+                            android.R.drawable.ic_menu_camera
+                    )
                     .build();
+
         } else {
+
             notification = new Notification.Builder(this)
                     .setContentTitle("Pool Overlay")
                     .setContentText("التقاط الشاشة نشط")
-                    .setSmallIcon(android.R.drawable.ic_menu_camera)
+                    .setSmallIcon(
+                            android.R.drawable.ic_menu_camera
+                    )
                     .build();
         }
 
         if (Build.VERSION.SDK_INT >= 29) {
+
             startForeground(
                     1,
                     notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    android.content.pm.ServiceInfo
+                            .FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             );
+
         } else {
+
             startForeground(1, notification);
         }
     }
@@ -180,10 +268,14 @@ public class OverlayService extends Service {
             int height = metrics.heightPixels;
             int density = metrics.densityDpi;
 
+            captureWidth = width;
+            captureHeight = height;
+
             android.util.Log.d(
                     TAG,
-                    "SCREEN_SIZE=" + width + "x" + height +
-                    " DENSITY=" + density
+                    "SCREEN_SIZE=" + width +
+                            "x" + height +
+                            " DENSITY=" + density
             );
 
             imageReader = ImageReader.newInstance(
@@ -193,109 +285,158 @@ public class OverlayService extends Service {
                     2
             );
 
-            Handler handler = new Handler(Looper.getMainLooper());
+            Handler handler =
+                    new Handler(Looper.getMainLooper());
 
-            imageReader.setOnImageAvailableListener(reader -> {
+            imageReader.setOnImageAvailableListener(
+                    reader -> {
 
-                Image image = reader.acquireLatestImage();
+                        Image image = null;
 
-                if (image == null) {
-                    android.util.Log.w(TAG, "ACQUIRED_IMAGE_IS_NULL");
-                    return;
-                }
+                        try {
 
-                try {
+                            image = reader.acquireLatestImage();
 
-                    Image.Plane plane = image.getPlanes()[0];
+                            if (image == null) {
 
-                    int pixelStride = plane.getPixelStride();
-                    int rowStride = plane.getRowStride();
+                                android.util.Log.w(
+                                        TAG,
+                                        "ACQUIRED_IMAGE_IS_NULL"
+                                );
 
-                    int rowPadding = rowStride - pixelStride * width;
+                                return;
+                            }
 
-                    Bitmap padded = Bitmap.createBitmap(
-                            width + rowPadding / pixelStride,
-                            height,
-                            Bitmap.Config.ARGB_8888
-                    );
+                            Image.Plane plane =
+                                    image.getPlanes()[0];
 
-                    ByteBuffer buffer = plane.getBuffer();
-                    padded.copyPixelsFromBuffer(buffer);
+                            int pixelStride =
+                                    plane.getPixelStride();
 
-                    Bitmap frame = Bitmap.createBitmap(
-                            padded, 0, 0, width, height
-                    );
+                            int rowStride =
+                                    plane.getRowStride();
 
-                    synchronized (this) {
+                            int rowPadding =
+                                    rowStride - pixelStride * width;
 
-                        if (latestFrame != null) {
-                            latestFrame.recycle();
+                            Bitmap padded = Bitmap.createBitmap(
+                                    width + rowPadding / pixelStride,
+                                    height,
+                                    Bitmap.Config.ARGB_8888
+                            );
+
+                            ByteBuffer buffer =
+                                    plane.getBuffer();
+
+                            buffer.rewind();
+
+                            padded.copyPixelsFromBuffer(buffer);
+
+                            Bitmap frame = Bitmap.createBitmap(
+                                    padded,
+                                    0,
+                                    0,
+                                    width,
+                                    height
+                            );
+
+                            if (padded != frame) {
+                                padded.recycle();
+                            }
+
+                            synchronized (this) {
+
+                                if (latestFrame != null &&
+                                        !latestFrame.isRecycled()) {
+
+                                    latestFrame.recycle();
+                                }
+
+                                latestFrame = frame;
+                            }
+
+                            debugFrameCount++;
+
+                            long now =
+                                    System.currentTimeMillis();
+
+                            if (now - lastFrameLogTime >= 2000) {
+
+                                android.util.Log.d(
+                                        TAG,
+                                        "FRAME_RECEIVED #" +
+                                                debugFrameCount +
+                                                " SIZE=" +
+                                                frame.getWidth() +
+                                                "x" +
+                                                frame.getHeight()
+                                );
+
+                                lastFrameLogTime = now;
+                            }
+
+                        } catch (Exception ex) {
+
+                            android.util.Log.e(
+                                    TAG,
+                                    "FRAME_PROCESSING_ERROR",
+                                    ex
+                            );
+
+                        } finally {
+
+                            if (image != null) {
+                                image.close();
+                            }
                         }
 
-                        latestFrame = frame;
-                    }
-
-                    if (padded != frame) {
-                        padded.recycle();
-                    }
-
-                    debugFrameCount++;
-
-                    long now = System.currentTimeMillis();
-
-                    if (now - lastFrameLogTime >= 2000) {
-
-                        android.util.Log.d(
-                                TAG,
-                                "FRAME_RECEIVED #" + debugFrameCount +
-                                " SIZE=" + frame.getWidth() +
-                                "x" + frame.getHeight()
-                        );
-
-                        lastFrameLogTime = now;
-                    }
-
-                } catch (Exception ex) {
-
-                    android.util.Log.e(
-                            TAG,
-                            "FRAME_PROCESSING_ERROR",
-                            ex
-                    );
-
-                } finally {
-                    image.close();
-                }
-
-            }, handler);
+                    },
+                    handler
+            );
 
             projection.registerCallback(
                     new MediaProjection.Callback() {
 
                         @Override
                         public void onStop() {
-                            android.util.Log.e(TAG, "PROJECTION_STOPPED");
+
+                            android.util.Log.e(
+                                    TAG,
+                                    "PROJECTION_STOPPED"
+                            );
+
                             stopCapture();
                         }
                     },
                     handler
             );
 
-            virtualDisplay = projection.createVirtualDisplay(
-                    "PoolOverlayCapture",
-                    width,
-                    height,
-                    density,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.getSurface(),
-                    null,
-                    handler
-            );
+            virtualDisplay =
+                    projection.createVirtualDisplay(
+                            "PoolOverlayCapture",
+                            width,
+                            height,
+                            density,
+                            DisplayManager
+                                    .VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                            imageReader.getSurface(),
+                            null,
+                            handler
+                    );
 
             if (virtualDisplay != null) {
-                android.util.Log.d(TAG, "VIRTUAL_DISPLAY_CREATED");
+
+                android.util.Log.d(
+                        TAG,
+                        "VIRTUAL_DISPLAY_CREATED"
+                );
+
             } else {
-                android.util.Log.e(TAG, "VIRTUAL_DISPLAY_IS_NULL");
+
+                android.util.Log.e(
+                        TAG,
+                        "VIRTUAL_DISPLAY_IS_NULL"
+                );
             }
 
         } catch (Exception ex) {
@@ -313,11 +454,13 @@ public class OverlayService extends Service {
         android.util.Log.d(TAG, "STOP_CAPTURE_CALLED");
 
         if (virtualDisplay != null) {
+
             virtualDisplay.release();
             virtualDisplay = null;
         }
 
         if (imageReader != null) {
+
             imageReader.close();
             imageReader = null;
         }
@@ -325,30 +468,53 @@ public class OverlayService extends Service {
         synchronized (this) {
 
             if (latestFrame != null) {
-                latestFrame.recycle();
+
+                if (!latestFrame.isRecycled()) {
+                    latestFrame.recycle();
+                }
+
                 latestFrame = null;
             }
         }
     }
 
-    private PointF detectCenter(float x, float y) {
+    // اكتشاف أقرب دائرة حقيقية إلى موضع الإصبع
+    private PointF detectCenter(float screenX, float screenY) {
 
         android.util.Log.d(
                 TAG,
-                "DETECT_START X=" + x + " Y=" + y
+                "DETECT_START SCREEN_X=" +
+                        screenX +
+                        " SCREEN_Y=" +
+                        screenY
         );
 
-        boolean openCvReady;
+        if (!openCvInitialized) {
 
-        try {
-            openCvReady = OpenCVLoader.initLocal();
-        } catch (Exception ex) {
-            android.util.Log.e(TAG, "OPENCV_INIT_ERROR", ex);
-            return null;
+            try {
+
+                openCvInitialized =
+                        OpenCVLoader.initLocal();
+
+            } catch (Exception ex) {
+
+                android.util.Log.e(
+                        TAG,
+                        "OPENCV_INIT_ERROR",
+                        ex
+                );
+
+                return null;
+            }
         }
 
-        if (!openCvReady) {
-            android.util.Log.e(TAG, "OPENCV_INIT_FAILED");
+        if (!openCvInitialized) {
+
+            android.util.Log.e(
+                    TAG,
+                    "OPENCV_INIT_FAILED"
+            );
+
             return null;
         }
 
@@ -359,54 +525,111 @@ public class OverlayService extends Service {
         synchronized (this) {
 
             if (latestFrame == null) {
-                android.util.Log.e(TAG, "DETECT_FAILED: NO_FRAME_RECEIVED");
+
+                android.util.Log.e(
+                        TAG,
+                        "DETECT_FAILED: NO_FRAME_RECEIVED"
+                );
+
                 return null;
             }
 
             if (latestFrame.isRecycled()) {
-                android.util.Log.e(TAG, "DETECT_FAILED: FRAME_RECYCLED");
+
+                android.util.Log.e(
+                        TAG,
+                        "DETECT_FAILED: FRAME_RECYCLED"
+                );
+
                 return null;
             }
 
-            frame = latestFrame.copy(Bitmap.Config.ARGB_8888, false);
+            frame = latestFrame.copy(
+                    Bitmap.Config.ARGB_8888,
+                    false
+            );
         }
 
         if (frame == null) {
-            android.util.Log.e(TAG, "DETECT_FAILED: FRAME_COPY_FAILED");
+
+            android.util.Log.e(
+                    TAG,
+                    "DETECT_FAILED: FRAME_COPY_FAILED"
+            );
+
             return null;
         }
 
-        android.util.Log.d(
-                TAG,
-                "DETECT_FRAME_SIZE=" +
-                frame.getWidth() + "x" + frame.getHeight()
-        );
-
         Mat source = new Mat();
+        Mat region = null;
         Mat gray = new Mat();
         Mat circles = new Mat();
-        Mat region = null;
 
         try {
 
-            org.opencv.android.Utils.bitmapToMat(frame, source);
+            android.util.Log.d(
+                    TAG,
+                    "DETECT_FRAME_SIZE=" +
+                            frame.getWidth() +
+                            "x" +
+                            frame.getHeight()
+            );
 
-            int cx = Math.round(x);
-            int cy = Math.round(y);
+            org.opencv.android.Utils.bitmapToMat(
+                    frame,
+                    source
+            );
 
+            // تحويل إحداثيات الشاشة إلى إحداثيات الصورة
+            android.util.DisplayMetrics metrics =
+                    new android.util.DisplayMetrics();
+
+            wm.getDefaultDisplay().getRealMetrics(metrics);
+
+            float scaleX =
+                    (float) source.cols() /
+                            metrics.widthPixels;
+
+            float scaleY =
+                    (float) source.rows() /
+                            metrics.heightPixels;
+
+            float imageX = screenX * scaleX;
+            float imageY = screenY * scaleY;
+
+            int cx = Math.round(imageX);
+            int cy = Math.round(imageY);
+
+            // منطقة البحث حول الإصبع
             int radius = 110;
 
             int left = Math.max(0, cx - radius);
             int top = Math.max(0, cy - radius);
-            int right = Math.min(source.cols(), cx + radius);
-            int bottom = Math.min(source.rows(), cy + radius);
+
+            int right = Math.min(
+                    source.cols(),
+                    cx + radius
+            );
+
+            int bottom = Math.min(
+                    source.rows(),
+                    cy + radius
+            );
 
             android.util.Log.d(
                     TAG,
                     "DETECT_ROI left=" + left +
-                    " top=" + top +
-                    " right=" + right +
-                    " bottom=" + bottom
+                            " top=" + top +
+                            " right=" + right +
+                            " bottom=" + bottom
+            );
+
+            android.util.Log.d(
+                    TAG,
+                    "TOUCH_IMAGE_COORDINATES X=" +
+                            imageX +
+                            " Y=" +
+                            imageY
             );
 
             if (right <= left || bottom <= top) {
@@ -419,7 +642,12 @@ public class OverlayService extends Service {
                 return null;
             }
 
-            region = source.submat(top, bottom, left, right);
+            region = source.submat(
+                    top,
+                    bottom,
+                    left,
+                    right
+            );
 
             Imgproc.cvtColor(
                     region,
@@ -454,58 +682,81 @@ public class OverlayService extends Service {
             );
 
             double bestDistance = Double.MAX_VALUE;
+
             PointF best = null;
 
             for (int i = 0; i < circleCount; i++) {
 
                 double[] circle = circles.get(0, i);
 
-                if (circle == null) continue;
+                if (circle == null || circle.length < 3) {
+                    continue;
+                }
 
-                float foundX = (float) (circle[0] + left);
-                float foundY = (float) (circle[1] + top);
+                float foundX =
+                        (float) (circle[0] + left);
 
-                float foundRadius = (float) circle[2];
+                float foundY =
+                        (float) (circle[1] + top);
+
+                float foundRadius =
+                        (float) circle[2];
 
                 double distance = Math.hypot(
-                        foundX - x,
-                        foundY - y
+                        foundX - cx,
+                        foundY - cy
                 );
 
                 android.util.Log.d(
                         TAG,
                         "CIRCLE #" + i +
-                        " X=" + foundX +
-                        " Y=" + foundY +
-                        " R=" + foundRadius +
-                        " DISTANCE=" + distance
+                                " X=" + foundX +
+                                " Y=" + foundY +
+                                " R=" + foundRadius +
+                                " DISTANCE=" + distance
                 );
 
-                if (distance < bestDistance && distance < 90) {
+                // قبول أقرب دائرة فقط ضمن 90 بكسل من اللمس
+                if (distance < bestDistance &&
+                        distance < 90) {
 
                     bestDistance = distance;
-                    best = new PointF(foundX, foundY);
+
+                    best = new PointF(
+                            foundX,
+                            foundY
+                    );
                 }
             }
 
-            if (best != null) {
-
-                android.util.Log.d(
-                        TAG,
-                        "DETECT_SUCCESS CENTER_X=" + best.x +
-                        " CENTER_Y=" + best.y +
-                        " DISTANCE=" + bestDistance
-                );
-
-            } else {
+            if (best == null) {
 
                 android.util.Log.e(
                         TAG,
                         "DETECT_FAILED: NO_CIRCLE_NEAR_TAP"
                 );
+
+                return null;
             }
 
-            return best;
+            // إعادة الإحداثيات من الصورة إلى الشاشة
+            float resultX = best.x / scaleX;
+            float resultY = best.y / scaleY;
+
+            PointF result = new PointF(
+                    resultX,
+                    resultY
+            );
+
+            android.util.Log.d(
+                    TAG,
+                    "DETECT_SUCCESS " +
+                            "CENTER_X=" + result.x +
+                            " CENTER_Y=" + result.y +
+                            " DISTANCE=" + bestDistance
+            );
+
+            return result;
 
         } catch (Exception ex) {
 
@@ -526,31 +777,43 @@ public class OverlayService extends Service {
             source.release();
             gray.release();
             circles.release();
+
             frame.recycle();
         }
     }
 
     private int dp(int value) {
-        return Math.round(value *
-                getResources().getDisplayMetrics().density);
+
+        return Math.round(
+                value *
+                        getResources()
+                                .getDisplayMetrics()
+                                .density
+        );
     }
 
     private WindowManager.LayoutParams newParams(int size) {
 
-        int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                : WindowManager.LayoutParams.TYPE_PHONE;
+        int type =
+                Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.O
+                        ? WindowManager.LayoutParams
+                        .TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE;
 
         WindowManager.LayoutParams p =
                 new WindowManager.LayoutParams(
                         size,
                         size,
                         type,
-                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                        WindowManager.LayoutParams
+                                .FLAG_NOT_FOCUSABLE,
                         PixelFormat.TRANSLUCENT
                 );
 
-        p.gravity = Gravity.TOP | Gravity.START;
+        p.gravity =
+                Gravity.TOP | Gravity.START;
+
         return p;
     }
 
@@ -560,13 +823,17 @@ public class OverlayService extends Service {
             View.OnClickListener action) {
 
         Button b = new Button(this);
+
         b.setText(text);
         b.setTextSize(11f);
         b.setOnClickListener(action);
 
         parent.addView(
                 b,
-                new LinearLayout.LayoutParams(dp(80), dp(42))
+                new LinearLayout.LayoutParams(
+                        dp(80),
+                        dp(42)
+                )
         );
 
         return b;
@@ -575,22 +842,55 @@ public class OverlayService extends Service {
     private LinearLayout createBar() {
 
         LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setBackgroundColor(Color.argb(210, 22, 24, 28));
 
-        modeBtn = addButton(layout, "", v -> {
-            editing = !editing;
-            applyMode();
-        });
+        layout.setOrientation(
+                LinearLayout.VERTICAL
+        );
 
-        addButton(layout, table.cushionName(), v -> {
-            table.nextCushion();
-            ((Button) v).setText(table.cushionName());
-        });
+        layout.setBackgroundColor(
+                Color.argb(210, 22, 24, 28)
+        );
 
-        addButton(layout, "مسح", v -> table.clear());
-        addButton(layout, "إخفاء", v -> showBubble());
-        addButton(layout, "إغلاق", v -> stopSelf());
+        modeBtn = addButton(
+                layout,
+                "",
+                v -> {
+
+                    editing = !editing;
+                    applyMode();
+                }
+        );
+
+        addButton(
+                layout,
+                table.cushionName(),
+                v -> {
+
+                    table.nextCushion();
+
+                    ((Button) v).setText(
+                            table.cushionName()
+                    );
+                }
+        );
+
+        addButton(
+                layout,
+                "مسح",
+                v -> table.clear()
+        );
+
+        addButton(
+                layout,
+                "إخفاء",
+                v -> showBubble()
+        );
+
+        addButton(
+                layout,
+                "إغلاق",
+                v -> stopSelf()
+        );
 
         return layout;
     }
@@ -602,50 +902,74 @@ public class OverlayService extends Service {
         if (editing) {
 
             tableParams.flags &=
-                    ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    ~WindowManager.LayoutParams
+                            .FLAG_NOT_TOUCHABLE;
 
             tableParams.alpha = 1f;
+
             modeBtn.setText("لعب");
 
         } else {
 
             tableParams.flags |=
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    WindowManager.LayoutParams
+                            .FLAG_NOT_TOUCHABLE;
 
             tableParams.alpha = 0.8f;
+
             modeBtn.setText("تعديل");
         }
 
         if (table.getParent() != null) {
-            wm.updateViewLayout(table, tableParams);
+
+            wm.updateViewLayout(
+                    table,
+                    tableParams
+            );
         }
 
         table.invalidate();
     }
 
     private void showPanel() {
+
         remove(bubble);
 
         if (table.getParent() == null) {
-            wm.addView(table, tableParams);
+
+            wm.addView(
+                    table,
+                    tableParams
+            );
         }
 
         if (bar.getParent() == null) {
-            wm.addView(bar, barParams);
+
+            wm.addView(
+                    bar,
+                    barParams
+            );
         }
     }
 
     private void showBubble() {
+
         remove(table);
         remove(bar);
 
         if (bubble.getParent() == null) {
-            wm.addView(bubble, bubbleParams);
+
+            wm.addView(
+                    bubble,
+                    bubbleParams
+            );
         }
     }
 
     private void remove(View v) {
+
         if (v != null && v.getParent() != null) {
+
             wm.removeView(v);
         }
     }
@@ -658,63 +982,104 @@ public class OverlayService extends Service {
         view.setTextColor(Color.WHITE);
         view.setTextSize(18f);
         view.setGravity(Gravity.CENTER);
+
         view.setWidth(dp(46));
         view.setHeight(dp(46));
 
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(Color.argb(220, 20, 20, 20));
-        circle.setStroke(dp(2), Color.WHITE);
+        GradientDrawable circle =
+                new GradientDrawable();
+
+        circle.setShape(
+                GradientDrawable.OVAL
+        );
+
+        circle.setColor(
+                Color.argb(220, 20, 20, 20)
+        );
+
+        circle.setStroke(
+                dp(2),
+                Color.WHITE
+        );
 
         view.setBackground(circle);
 
         final int slop =
-                ViewConfiguration.get(this).getScaledTouchSlop();
+                ViewConfiguration
+                        .get(this)
+                        .getScaledTouchSlop();
 
-        view.setOnTouchListener(new View.OnTouchListener() {
+        view.setOnTouchListener(
+                new View.OnTouchListener() {
 
-            private int startX, startY;
-            private float downX, downY;
-            private boolean moved;
+                    private int startX;
+                    private int startY;
 
-            @Override
-            public boolean onTouch(View v, MotionEvent e) {
+                    private float downX;
+                    private float downY;
 
-                switch (e.getAction()) {
+                    private boolean moved;
 
-                    case MotionEvent.ACTION_DOWN:
-                        startX = bubbleParams.x;
-                        startY = bubbleParams.y;
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-                        moved = false;
-                        return true;
+                    @Override
+                    public boolean onTouch(
+                            View v,
+                            MotionEvent e) {
 
-                    case MotionEvent.ACTION_MOVE:
+                        switch (e.getAction()) {
 
-                        float dx = e.getRawX() - downX;
-                        float dy = e.getRawY() - downY;
+                            case MotionEvent.ACTION_DOWN:
 
-                        if (Math.hypot(dx, dy) > slop) {
-                            moved = true;
+                                startX = bubbleParams.x;
+                                startY = bubbleParams.y;
+
+                                downX = e.getRawX();
+                                downY = e.getRawY();
+
+                                moved = false;
+
+                                return true;
+
+                            case MotionEvent.ACTION_MOVE:
+
+                                float dx =
+                                        e.getRawX() - downX;
+
+                                float dy =
+                                        e.getRawY() - downY;
+
+                                if (Math.hypot(dx, dy) > slop) {
+                                    moved = true;
+                                }
+
+                                if (moved) {
+
+                                    bubbleParams.x =
+                                            startX + (int) dx;
+
+                                    bubbleParams.y =
+                                            startY + (int) dy;
+
+                                    wm.updateViewLayout(
+                                            v,
+                                            bubbleParams
+                                    );
+                                }
+
+                                return true;
+
+                            case MotionEvent.ACTION_UP:
+
+                                if (!moved) {
+                                    showPanel();
+                                }
+
+                                return true;
                         }
 
-                        if (moved) {
-                            bubbleParams.x = startX + (int) dx;
-                            bubbleParams.y = startY + (int) dy;
-                            wm.updateViewLayout(v, bubbleParams);
-                        }
-
-                        return true;
-
-                    case MotionEvent.ACTION_UP:
-                        if (!moved) showPanel();
-                        return true;
+                        return false;
+                    }
                 }
-
-                return false;
-            }
-        });
+        );
 
         return view;
     }
@@ -722,23 +1087,33 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
 
-        android.util.Log.d(TAG, "SERVICE_DESTROYED");
+        android.util.Log.d(
+                TAG,
+                "SERVICE_DESTROYED"
+        );
 
         stopCapture();
 
         if (projection != null) {
+
             projection.stop();
             projection = null;
         }
 
-        super.onDestroy();
-
         remove(table);
         remove(bar);
         remove(bubble);
+
+        super.onDestroy();
     }
 
+    // =====================================================
+    // TABLE VIEW
+    // =====================================================
+
     static class TableView extends View {
+
+        private static final String TAG = "POOL_DEBUG";
 
         private final String[] names = {
                 "حافة: أعلى",
@@ -749,18 +1124,29 @@ public class OverlayService extends Service {
         };
 
         private int cushion = 0;
+
         boolean editing = false;
 
-        private final PointF topLeft = new PointF();
-        private final PointF bottomRight = new PointF();
+        private final PointF topLeft =
+                new PointF();
 
-        private final List<PointF> points = new ArrayList<>();
+        private final PointF bottomRight =
+                new PointF();
+
+        private final List<PointF> points =
+                new ArrayList<>();
 
         private PointF dragged;
-        private PointF touchPoint;
+        private PointF detectTarget;
 
-        private float offsetX, offsetY;
-        private float downX, downY;
+        private boolean detectOnUp = false;
+
+        private float offsetX;
+        private float offsetY;
+
+        private float downX;
+        private float downY;
+
         private boolean moved;
 
         private final Paint paint =
@@ -769,10 +1155,12 @@ public class OverlayService extends Service {
         private final float unit;
 
         TableView(Context context) {
+
             super(context);
 
             unit = context.getResources()
-                    .getDisplayMetrics().density;
+                    .getDisplayMetrics()
+                    .density;
         }
 
         String cushionName() {
@@ -780,27 +1168,57 @@ public class OverlayService extends Service {
         }
 
         void nextCushion() {
-            cushion = (cushion + 1) % names.length;
+
+            cushion =
+                    (cushion + 1) % names.length;
+
             invalidate();
         }
 
         void clear() {
+
             points.clear();
+
             dragged = null;
+            detectTarget = null;
+
             invalidate();
+
+            android.util.Log.d(
+                    TAG,
+                    "POINTS_CLEARED"
+            );
         }
 
         @Override
         protected void onSizeChanged(
-                int w, int h, int oldW, int oldH) {
+                int w,
+                int h,
+                int oldW,
+                int oldH) {
 
-            topLeft.set(w * 0.2f, h * 0.2f);
-            bottomRight.set(w * 0.85f, h * 0.8f);
+            topLeft.set(
+                    w * 0.2f,
+                    h * 0.2f
+            );
+
+            bottomRight.set(
+                    w * 0.85f,
+                    h * 0.8f
+            );
+
             points.clear();
         }
 
-        private boolean near(PointF p, float x, float y) {
-            return Math.hypot(p.x - x, p.y - y) < 30 * unit;
+        private boolean near(
+                PointF p,
+                float x,
+                float y) {
+
+            return Math.hypot(
+                    p.x - x,
+                    p.y - y
+            ) < 30 * unit;
         }
 
         @Override
@@ -815,51 +1233,79 @@ public class OverlayService extends Service {
 
                     downX = x;
                     downY = y;
-                    moved = false;
-                    touchPoint = null;
-                    dragged = null;
 
+                    moved = false;
+
+                    dragged = null;
+                    detectTarget = null;
+
+                    detectOnUp = false;
+
+                    // البحث عن نقطة موجودة لتحريكها أو إعادة اكتشافها
                     for (PointF p : points) {
+
                         if (near(p, x, y)) {
+
                             dragged = p;
-                            touchPoint = p;
+                            detectTarget = p;
+
+                            detectOnUp = true;
+
                             break;
                         }
                     }
 
-                    if (dragged == null && near(topLeft, x, y)) {
+                    // تحديد زوايا الطاولة
+                    if (dragged == null &&
+                            near(topLeft, x, y)) {
+
                         dragged = topLeft;
                     }
 
-                    if (dragged == null && near(bottomRight, x, y)) {
+                    if (dragged == null &&
+                            near(bottomRight, x, y)) {
+
                         dragged = bottomRight;
                     }
 
-                    if (dragged == null && points.size() < 2) {
-                        dragged = new PointF(x, y);
-                        points.add(dragged);
-                        touchPoint = dragged;
+                    // الضغط على مكان فارغ:
+                    // لا ننشئ نقطة هنا إطلاقاً.
+                    if (dragged == null &&
+                            points.size() < 2) {
+
+                        detectOnUp = true;
+
+                        detectTarget = null;
                     }
 
                     if (dragged != null) {
+
                         offsetX = dragged.x - x;
                         offsetY = dragged.y - y;
                     }
 
                     invalidate();
+
                     return true;
 
                 case MotionEvent.ACTION_MOVE:
 
-                    if (Math.hypot(x - downX, y - downY) > 10 * unit) {
+                    if (Math.hypot(
+                            x - downX,
+                            y - downY
+                    ) > 10 * unit) {
+
                         moved = true;
                     }
 
+                    // التحريك اليدوي للنقاط والزوايا فقط
                     if (dragged != null && moved) {
+
                         dragged.set(
                                 x + offsetX,
                                 y + offsetY
                         );
+
                         invalidate();
                     }
 
@@ -867,24 +1313,51 @@ public class OverlayService extends Service {
 
                 case MotionEvent.ACTION_UP:
 
-                    if (!moved && editing && touchPoint != null) {
+                    if (!moved &&
+                            editing &&
+                            detectOnUp) {
 
-                        float left = Math.min(topLeft.x, bottomRight.x);
-                        float right = Math.max(topLeft.x, bottomRight.x);
-                        float top = Math.min(topLeft.y, bottomRight.y);
-                        float bottom = Math.max(topLeft.y, bottomRight.y);
+                        float left =
+                                Math.min(
+                                        topLeft.x,
+                                        bottomRight.x
+                                );
 
-                        if (downX >= left && downX <= right
-                                && downY >= top && downY <= bottom) {
+                        float right =
+                                Math.max(
+                                        topLeft.x,
+                                        bottomRight.x
+                                );
+
+                        float top =
+                                Math.min(
+                                        topLeft.y,
+                                        bottomRight.y
+                                );
+
+                        float bottom =
+                                Math.max(
+                                        topLeft.y,
+                                        bottomRight.y
+                                );
+
+                        if (downX >= left &&
+                                downX <= right &&
+                                downY >= top &&
+                                downY <= bottom) {
 
                             if (getContext() instanceof OverlayService) {
 
                                 OverlayService service =
-                                        (OverlayService) getContext();
+                                        (OverlayService)
+                                                getContext();
 
-                                // تحويل إحداثيات النافذة إلى إحداثيات الشاشة
-                                int[] screenLocation = new int[2];
-                                getLocationOnScreen(screenLocation);
+                                int[] screenLocation =
+                                        new int[2];
+
+                                getLocationOnScreen(
+                                        screenLocation
+                                );
 
                                 float screenX =
                                         screenLocation[0] + downX;
@@ -894,50 +1367,98 @@ public class OverlayService extends Service {
 
                                 android.util.Log.d(
                                         TAG,
-                                        "TAP_LOCAL x=" + downX +
-                                        " y=" + downY
+                                        "TAP_LOCAL x=" +
+                                                downX +
+                                                " y=" +
+                                                downY
                                 );
 
                                 android.util.Log.d(
                                         TAG,
                                         "VIEW_SCREEN_LOCATION x=" +
-                                        screenLocation[0] +
-                                        " y=" + screenLocation[1]
+                                                screenLocation[0] +
+                                                " y=" +
+                                                screenLocation[1]
                                 );
 
                                 android.util.Log.d(
                                         TAG,
-                                        "TAP_SCREEN x=" + screenX +
-                                        " y=" + screenY
+                                        "TAP_SCREEN x=" +
+                                                screenX +
+                                                " y=" +
+                                                screenY
                                 );
 
+                                // لا نضيف أي نقطة قبل نجاح الاكتشاف
                                 PointF detected =
-                                        service.detectCenter(screenX, screenY);
+                                        service.detectCenter(
+                                                screenX,
+                                                screenY
+                                        );
 
                                 if (detected != null) {
 
                                     float localX =
-                                            detected.x - screenLocation[0];
+                                            detected.x -
+                                                    screenLocation[0];
 
                                     float localY =
-                                            detected.y - screenLocation[1];
+                                            detected.y -
+                                                    screenLocation[1];
 
-                                    touchPoint.set(localX, localY);
+                                    // التأكد أن المركز داخل مساحة العرض
+                                    if (localX >= 0 &&
+                                            localY >= 0 &&
+                                            localX <= getWidth() &&
+                                            localY <= getHeight()) {
 
-                                    android.util.Log.d(
-                                            TAG,
-                                            "POINT_UPDATED_LOCAL x=" +
-                                            localX + " y=" + localY
-                                    );
+                                        if (detectTarget != null) {
+
+                                            // تحديث النقطة الموجودة
+                                            detectTarget.set(
+                                                    localX,
+                                                    localY
+                                            );
+
+                                        } else if (points.size() < 2) {
+
+                                            // إنشاء نقطة جديدة بعد النجاح فقط
+                                            points.add(
+                                                    new PointF(
+                                                            localX,
+                                                            localY
+                                                    )
+                                            );
+                                        }
+
+                                        android.util.Log.d(
+                                                TAG,
+                                                "POINT_UPDATED_LOCAL x=" +
+                                                        localX +
+                                                        " y=" +
+                                                        localY
+                                        );
+
+                                    } else {
+
+                                        android.util.Log.e(
+                                                TAG,
+                                                "DETECTION_REJECTED: " +
+                                                        "CENTER_OUTSIDE_VIEW"
+                                        );
+                                    }
 
                                 } else {
 
+                                    // فشل الاكتشاف: لا نرسم شيئاً
                                     android.util.Log.e(
                                             TAG,
-                                            "POINT_NOT_UPDATED: DETECTION_NULL"
+                                            "POINT_NOT_CREATED: " +
+                                                    "DETECTION_NULL"
                                     );
                                 }
                             }
+
                         } else {
 
                             android.util.Log.w(
@@ -948,14 +1469,19 @@ public class OverlayService extends Service {
                     }
 
                     dragged = null;
-                    touchPoint = null;
+                    detectTarget = null;
+                    detectOnUp = false;
+
                     invalidate();
+
                     return true;
 
                 case MotionEvent.ACTION_CANCEL:
 
                     dragged = null;
-                    touchPoint = null;
+                    detectTarget = null;
+                    detectOnUp = false;
+
                     return true;
             }
 
@@ -968,11 +1494,20 @@ public class OverlayService extends Service {
                 PointF b,
                 int color) {
 
-            paint.setStyle(Paint.Style.STROKE);
+            paint.setStyle(
+                    Paint.Style.STROKE
+            );
+
             paint.setStrokeWidth(2 * unit);
             paint.setColor(color);
 
-            c.drawLine(a.x, a.y, b.x, b.y, paint);
+            c.drawLine(
+                    a.x,
+                    a.y,
+                    b.x,
+                    b.y,
+                    paint
+            );
         }
 
         private void circle(
@@ -981,7 +1516,10 @@ public class OverlayService extends Service {
                 float radius,
                 int color) {
 
-            paint.setStyle(Paint.Style.STROKE);
+            paint.setStyle(
+                    Paint.Style.STROKE
+            );
+
             paint.setStrokeWidth(2 * unit);
             paint.setColor(color);
 
@@ -997,39 +1535,71 @@ public class OverlayService extends Service {
                 PointF ball,
                 PointF pocket) {
 
-            float left = Math.min(topLeft.x, bottomRight.x);
-            float right = Math.max(topLeft.x, bottomRight.x);
-            float top = Math.min(topLeft.y, bottomRight.y);
-            float bottom = Math.max(topLeft.y, bottomRight.y);
+            float left =
+                    Math.min(
+                            topLeft.x,
+                            bottomRight.x
+                    );
+
+            float right =
+                    Math.max(
+                            topLeft.x,
+                            bottomRight.x
+                    );
+
+            float top =
+                    Math.min(
+                            topLeft.y,
+                            bottomRight.y
+                    );
+
+            float bottom =
+                    Math.max(
+                            topLeft.y,
+                            bottomRight.y
+                    );
 
             boolean horizontal = cushion < 2;
 
-            float wall = cushion == 0 ? top
-                    : cushion == 1 ? bottom
-                    : cushion == 2 ? left
-                    : right;
+            float wall =
+                    cushion == 0 ? top :
+                    cushion == 1 ? bottom :
+                    cushion == 2 ? left :
+                    right;
 
-            float a = horizontal ? ball.y : ball.x;
-            float b = horizontal ? pocket.y : pocket.x;
+            float a =
+                    horizontal ? ball.y : ball.x;
+
+            float b =
+                    horizontal ? pocket.y : pocket.x;
 
             float mirrored = 2 * wall - b;
 
-            if (Math.abs(mirrored - a) < 1f) return null;
+            if (Math.abs(mirrored - a) < 1f) {
+                return null;
+            }
 
-            float t = (wall - a) / (mirrored - a);
+            float t =
+                    (wall - a) / (mirrored - a);
 
-            if (t < 0f || t > 1f) return null;
+            if (t < 0f || t > 1f) {
+                return null;
+            }
 
             if (horizontal) {
 
-                float x = ball.x + t * (pocket.x - ball.x);
+                float x =
+                        ball.x +
+                                t * (pocket.x - ball.x);
 
                 return x < left || x > right
                         ? null
                         : new PointF(x, wall);
             }
 
-            float y = ball.y + t * (pocket.y - ball.y);
+            float y =
+                    ball.y +
+                            t * (pocket.y - ball.y);
 
             return y < top || y > bottom
                     ? null
@@ -1039,9 +1609,14 @@ public class OverlayService extends Service {
         @Override
         protected void onDraw(Canvas c) {
 
+            super.onDraw(c);
+
             if (editing) {
 
-                paint.setStyle(Paint.Style.STROKE);
+                paint.setStyle(
+                        Paint.Style.STROKE
+                );
+
                 paint.setStrokeWidth(unit);
                 paint.setColor(Color.WHITE);
 
@@ -1053,32 +1628,71 @@ public class OverlayService extends Service {
                         paint
                 );
 
-                circle(c, topLeft, 12, Color.WHITE);
-                circle(c, bottomRight, 12, Color.WHITE);
+                circle(
+                        c,
+                        topLeft,
+                        12,
+                        Color.WHITE
+                );
+
+                circle(
+                        c,
+                        bottomRight,
+                        12,
+                        Color.WHITE
+                );
             }
 
             if (points.size() > 0) {
-                circle(c, points.get(0), 11, Color.CYAN);
+
+                circle(
+                        c,
+                        points.get(0),
+                        11,
+                        Color.CYAN
+                );
             }
 
-            if (points.size() < 2) return;
+            if (points.size() < 2) {
+                return;
+            }
 
             PointF ball = points.get(0);
             PointF pocket = points.get(1);
 
-            circle(c, pocket, 16, Color.YELLOW);
+            circle(
+                    c,
+                    pocket,
+                    16,
+                    Color.YELLOW
+            );
 
             if (cushion == 4) {
-                line(c, ball, pocket, Color.CYAN);
+
+                line(
+                        c,
+                        ball,
+                        pocket,
+                        Color.CYAN
+                );
+
                 return;
             }
 
-            PointF hit = bouncePoint(ball, pocket);
+            PointF hit =
+                    bouncePoint(
+                            ball,
+                            pocket
+                    );
 
             if (hit == null) {
 
-                paint.setStyle(Paint.Style.FILL);
+                paint.setStyle(
+                        Paint.Style.FILL
+                );
+
                 paint.setColor(Color.RED);
+
                 paint.setTextSize(14 * unit);
 
                 c.drawText(
@@ -1091,9 +1705,26 @@ public class OverlayService extends Service {
                 return;
             }
 
-            line(c, ball, hit, Color.CYAN);
-            line(c, hit, pocket, Color.GREEN);
-            circle(c, hit, 6, Color.RED);
+            line(
+                    c,
+                    ball,
+                    hit,
+                    Color.CYAN
+            );
+
+            line(
+                    c,
+                    hit,
+                    pocket,
+                    Color.GREEN
+            );
+
+            circle(
+                    c,
+                    hit,
+                    6,
+                    Color.RED
+            );
         }
     }
 }
