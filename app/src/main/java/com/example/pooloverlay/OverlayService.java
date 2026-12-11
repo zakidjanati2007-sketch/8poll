@@ -246,6 +246,9 @@ public class OverlayService extends Service {
                 WindowManager.LayoutParams.WRAP_CONTENT
         );
 
+        barParams.gravity =
+                Gravity.LEFT | Gravity.CENTER_VERTICAL;
+
         bar = createBar();
 
         bubbleParams = newParams(
@@ -854,6 +857,143 @@ public class OverlayService extends Service {
         }
     }
 
+    // إخفاء رسوماتنا ثم البحث عن الطاولة في الشاشة
+    private void autoTable() {
+
+        table.setVisibility(View.INVISIBLE);
+        bar.setVisibility(View.INVISIBLE);
+
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+
+            android.graphics.Rect found = findTable();
+
+            table.setVisibility(View.VISIBLE);
+            bar.setVisibility(View.VISIBLE);
+
+            if (found != null) {
+                table.setTable(found);
+            } else {
+                Toast.makeText(
+                        this,
+                        "لم أجد الطاولة",
+                        Toast.LENGTH_SHORT
+                ).show();
+            }
+
+        }, 400);
+    }
+
+    // حواف القماش: أقرب خط مستقيم طويل إلى الداخل من كل جهة
+    private android.graphics.Rect findTable() {
+
+        if (!openCvInitialized) {
+            openCvInitialized = OpenCVLoader.initLocal();
+        }
+
+        Bitmap frame;
+
+        synchronized (this) {
+            if (!openCvInitialized ||
+                    latestFrame == null ||
+                    latestFrame.isRecycled()) {
+                return null;
+            }
+            frame = latestFrame.copy(Bitmap.Config.ARGB_8888, false);
+        }
+
+        Mat source = new Mat();
+        Mat gray = new Mat();
+        Mat edges = new Mat();
+        Mat vertical = new Mat();
+        Mat horizontal = new Mat();
+
+        try {
+
+            org.opencv.android.Utils.bitmapToMat(frame, source);
+
+            int w = source.cols();
+            int h = source.rows();
+
+            if (w < h) {
+                return null;
+            }
+
+            Imgproc.cvtColor(source, gray, Imgproc.COLOR_RGBA2GRAY);
+            Imgproc.Canny(gray, edges, 20, 60);
+
+            Imgproc.morphologyEx(
+                    edges,
+                    vertical,
+                    Imgproc.MORPH_OPEN,
+                    Imgproc.getStructuringElement(
+                            Imgproc.MORPH_RECT,
+                            new Size(1, h / 12)
+                    )
+            );
+
+            Imgproc.morphologyEx(
+                    edges,
+                    horizontal,
+                    Imgproc.MORPH_OPEN,
+                    Imgproc.getStructuringElement(
+                            Imgproc.MORPH_RECT,
+                            new Size(w / 12, 1)
+                    )
+            );
+
+            int left = findLine(vertical, true, w / 5, 0, h);
+            int right = findLine(vertical, true, w * 4 / 5, w - 1, h);
+            int top = findLine(horizontal, false, h * 3 / 10, 0, w);
+            int bottom = findLine(horizontal, false, h * 7 / 10, h - 1, w);
+
+            if (left < 0 || right < 0 || top < 0 || bottom < 0) {
+                return null;
+            }
+
+            return new android.graphics.Rect(left, top, right, bottom);
+
+        } catch (Exception ex) {
+
+            android.util.Log.e(TAG, "TABLE_DETECTION_ERROR", ex);
+            return null;
+
+        } finally {
+
+            source.release();
+            gray.release();
+            edges.release();
+            vertical.release();
+            horizontal.release();
+            frame.recycle();
+        }
+    }
+
+    // يبحث من الداخل (from) نحو حافة الشاشة (to)
+    private int findLine(
+            Mat lines,
+            boolean column,
+            int from,
+            int to,
+            int length) {
+
+        int step = to > from ? 1 : -1;
+
+        for (int i = from; i != to; i += step) {
+
+            Mat part = column ? lines.col(i) : lines.row(i);
+
+            int count = org.opencv.core.Core.countNonZero(part);
+
+            part.release();
+
+            if (count > length * 0.45f) {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
     private int dp(int value) {
 
         return Math.round(
@@ -903,8 +1043,8 @@ public class OverlayService extends Service {
         parent.addView(
                 b,
                 new LinearLayout.LayoutParams(
-                        dp(80),
-                        dp(42)
+                        dp(60),
+                        dp(40)
                 )
         );
 
@@ -944,6 +1084,12 @@ public class OverlayService extends Service {
                             table.cushionName()
                     );
                 }
+        );
+
+        addButton(
+                layout,
+                "طاولة",
+                v -> autoTable()
         );
 
         addButton(
@@ -1143,6 +1289,7 @@ public class OverlayService extends Service {
 
                                 if (!moved) {
                                     showPanel();
+                                    autoTable();
                                 } else {
                                     int screenW = getResources()
                                             .getDisplayMetrics()
@@ -1292,6 +1439,19 @@ public class OverlayService extends Service {
             points.clear();
         }
 
+        void setTable(android.graphics.Rect r) {
+
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+
+            topLeft.set(r.left - loc[0], r.top - loc[1]);
+            bottomRight.set(r.right - loc[0], r.bottom - loc[1]);
+
+            points.clear();
+            saveTable();
+            invalidate();
+        }
+
         private void saveTable() {
 
             float w = getWidth();
@@ -1344,6 +1504,17 @@ public class OverlayService extends Service {
                         if (near(p, x, y)) {
                             dragged = p;
                             break;
+                        }
+                    }
+
+                    // النقطة الثانية: الضغط على حفرة يثبتها في مركزها
+                    if (dragged == null && points.size() == 1) {
+
+                        PointF pocket = findPocket(x, y);
+
+                        if (pocket != null) {
+                            dragged = pocket;
+                            points.add(pocket);
                         }
                     }
 
@@ -1405,6 +1576,42 @@ public class OverlayService extends Service {
             }
 
             return true;
+        }
+
+        // أقرب حفرة من الحفر الست، محسوبة من المستطيل
+        private PointF findPocket(float x, float y) {
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            float w = right - left;
+            float c = w * 0.0145f;
+            float m = w * 0.028f;
+            float middle = (left + right) / 2;
+
+            float[][] pockets = {
+                    {left - c, top - c},
+                    {middle, top - m},
+                    {right + c, top - c},
+                    {left - c, bottom + c},
+                    {middle, bottom + m},
+                    {right + c, bottom + c}
+            };
+
+            PointF best = null;
+            double bestDistance = w * 0.11f;
+
+            for (float[] p : pockets) {
+                double d = Math.hypot(p[0] - x, p[1] - y);
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = new PointF(p[0], p[1]);
+                }
+            }
+
+            return best;
         }
 
         // أقرب كرة إلى الإصبع، وإلا لا شيء
@@ -1681,4 +1888,4 @@ public class OverlayService extends Service {
             );
         }
     }
-    }
+                    }
