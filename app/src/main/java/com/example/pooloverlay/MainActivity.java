@@ -67,15 +67,16 @@ public class MainActivity extends AppCompatActivity {
                     Uri.parse("package:" + getPackageName())
             );
             startActivityForResult(intent, REQ_OVERLAY_PERM);
-
         } else {
             requestScreenCapture();
         }
     }
 
     private void requestScreenCapture() {
-        Intent captureIntent = projectionManager.createScreenCaptureIntent();
-        startActivityForResult(captureIntent, REQ_SCREEN_CAPTURE);
+        startActivityForResult(
+                projectionManager.createScreenCaptureIntent(),
+                REQ_SCREEN_CAPTURE
+        );
     }
 
     @Override
@@ -97,11 +98,18 @@ public class MainActivity extends AppCompatActivity {
         } else if (requestCode == REQ_SCREEN_CAPTURE) {
 
             if (resultCode == RESULT_OK && data != null) {
-                // سنربط بيانات إذن التقاط الشاشة بالخدمة في المرحلة التالية.
-                Toast.makeText(this, "تم منح إذن التقاط الشاشة",
-                        Toast.LENGTH_SHORT).show();
+                Intent serviceIntent =
+                        new Intent(this, OverlayService.class);
 
-                startService(new Intent(this, OverlayService.class));
+                serviceIntent.putExtra("resultCode", resultCode);
+                serviceIntent.putExtra("projectionData", data);
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    startService(serviceIntent);
+                }
+
                 finish();
 
             } else {
