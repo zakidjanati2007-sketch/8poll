@@ -58,6 +58,27 @@ public class OverlayService extends Service {
 
     private boolean scanning = false;
 
+    // ---- وضع القياس: تتبع الكرة ----
+    private boolean tracking = false;
+    private boolean editingBeforeTracking;
+    private boolean ballMoved;
+    private long lastMoveTime;
+    private long trackStartTime;
+    private float ballRadius;
+    private int[] ballColor;
+    private final PointF start = new PointF();
+    private final PointF position = new PointF();
+    private final PointF velocity = new PointF();
+    private int missed;
+    private RectF trackArea;
+    private final List<PointF> trail = new ArrayList<>();
+    private final Runnable watchdog = this::checkTracking;
+    private final Runnable attachTracking = () -> {
+        if (tracking && virtualDisplay != null && imageReader != null) {
+            virtualDisplay.setSurface(imageReader.getSurface());
+        }
+    };
+
     private boolean bubbleOnLeft = true;
 
     // المهمة التي تنتظر الصورة، وتكون null عندما لا نلتقط شيئا
@@ -77,6 +98,11 @@ public class OverlayService extends Service {
                 try {
 
                     image = reader.acquireLatestImage();
+
+                    if (image != null && tracking) {
+                        trackFrame(image);
+                        return;
+                    }
 
                     if (image == null || pendingCapture == null) {
                         return;
@@ -128,7 +154,7 @@ public class OverlayService extends Service {
     // التقاط صورة واحدة ثم تنفيذ المهمة
     private void captureFrame(Runnable done) {
 
-        if (pendingCapture != null) {
+        if (pendingCapture != null || tracking) {
             return;
         }
 
@@ -178,6 +204,8 @@ public class OverlayService extends Service {
             android.content.res.Configuration config) {
 
         super.onConfigurationChanged(config);
+
+        stopTracking();
 
         // إعادة الفقاعة إلى الحافة بعد تدوير الشاشة
         snapBubble();
@@ -558,6 +586,10 @@ public class OverlayService extends Service {
     private void stopCapture() {
 
         android.util.Log.d(TAG, "STOP_CAPTURE_CALLED");
+
+        tracking = false;
+        mainHandler.removeCallbacks(watchdog);
+        mainHandler.removeCallbacks(attachTracking);
 
         if (virtualDisplay != null) {
 
@@ -1086,6 +1118,266 @@ public class OverlayService extends Service {
         return total > 0 && different * 2 > total;
     }
 
+    private void startTracking() {
+
+        PointF ball = table.firstBallOnScreen();
+
+        if (ball == null) {
+            Toast.makeText(this, "ضع دائرة على الكرة أولا",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        if (scanning || pendingCapture != null ||
+                virtualDisplay == null || imageReader == null) {
+            return;
+        }
+
+        trackArea = table.screenRect();
+        ballRadius = trackArea.width() / 68f;
+        ballColor = null;
+        ballMoved = false;
+        missed = 0;
+        start.set(ball.x, ball.y);
+        position.set(ball.x, ball.y);
+        velocity.set(0, 0);
+        trail.clear();
+        trackStartTime = SystemClock.uptimeMillis();
+        tracking = true;
+
+        // إخفاء الرسوم وتمرير اللمس إلى اللعبة
+        editingBeforeTracking = editing;
+        editing = false;
+        table.tracking = true;
+        applyMode();
+
+        // التخلص من أي صورة قديمة
+        Image old = imageReader.acquireLatestImage();
+
+        if (old != null) {
+            old.close();
+        }
+
+        mainHandler.postDelayed(attachTracking, 300);
+        mainHandler.postDelayed(watchdog, 500);
+
+        Toast.makeText(this, "اضرب الكرة الآن", Toast.LENGTH_SHORT).show();
+    }
+
+    private void checkTracking() {
+
+        if (!tracking) {
+            return;
+        }
+
+        long now = SystemClock.uptimeMillis();
+
+        if ((ballMoved && now - lastMoveTime > 1200) ||
+                now - trackStartTime > 30000) {
+            stopTracking();
+        } else {
+            mainHandler.postDelayed(watchdog, 300);
+        }
+    }
+
+    private void stopTracking() {
+
+        if (!tracking) {
+            return;
+        }
+
+        tracking = false;
+        mainHandler.removeCallbacks(watchdog);
+        mainHandler.removeCallbacks(attachTracking);
+
+        if (virtualDisplay != null) {
+            virtualDisplay.setSurface(null);
+        }
+
+        table.tracking = false;
+        editing = editingBeforeTracking;
+        applyMode();
+
+        if (ballMoved) {
+            table.setTrail(trail);
+            Toast.makeText(this, "سجلت " + trail.size() + " موضعا للكرة",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "لم أر الكرة تتحرك",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // قراءة لون بكسل مباشرة من الصورة (أسرع من تحويلها كلها)
+    private static void readPixel(Image.Plane plane, int x, int y, int[] out) {
+
+        ByteBuffer buffer = plane.getBuffer();
+        int i = y * plane.getRowStride() + x * plane.getPixelStride();
+
+        out[0] = buffer.get(i) & 255;
+        out[1] = buffer.get(i + 1) & 255;
+        out[2] = buffer.get(i + 2) & 255;
+    }
+
+    private boolean isBallColor(int[] px) {
+
+        return Math.abs(px[0] - ballColor[0]) +
+                Math.abs(px[1] - ballColor[1]) +
+                Math.abs(px[2] - ballColor[2]) < 90;
+    }
+
+    // نسبة لون الكرة داخل دائرة، ومركز تلك البكسلات
+    private float density(Image.Plane plane, int w, int h,
+                          float cx, float cy, PointF center) {
+
+        int[] px = new int[3];
+        int r = Math.round(ballRadius);
+        int total = 0;
+        int found = 0;
+        float sumX = 0;
+        float sumY = 0;
+
+        for (int dy = -r; dy <= r; dy += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+
+                int x = Math.round(cx) + dx;
+                int y = Math.round(cy) + dy;
+
+                if (dx * dx + dy * dy > r * r ||
+                        x < 0 || y < 0 || x >= w || y >= h) {
+                    continue;
+                }
+
+                total++;
+                readPixel(plane, x, y, px);
+
+                if (isBallColor(px)) {
+                    found++;
+                    sumX += x;
+                    sumY += y;
+                }
+            }
+        }
+
+        if (center != null && found > 0) {
+            center.set(sumX / found, sumY / found);
+        }
+
+        return total == 0 ? 0 : (float) found / total;
+    }
+
+    // لون الكرة: وسيط البكسلات حول مركز الدائرة
+    private int[] sampleColor(Image.Plane plane, int w, int h) {
+
+        List<int[]> samples = new ArrayList<>();
+        int r = Math.round(ballRadius * 0.6f);
+
+        for (int dy = -r; dy <= r; dy += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+
+                int x = Math.round(position.x) + dx;
+                int y = Math.round(position.y) + dy;
+
+                if (x >= 0 && y >= 0 && x < w && y < h) {
+                    int[] px = new int[3];
+                    readPixel(plane, x, y, px);
+                    samples.add(px);
+                }
+            }
+        }
+
+        if (samples.isEmpty()) {
+            return null;
+        }
+
+        int[] result = new int[3];
+
+        for (int k = 0; k < 3; k++) {
+
+            int[] values = new int[samples.size()];
+
+            for (int i = 0; i < values.length; i++) {
+                values[i] = samples.get(i)[k];
+            }
+
+            java.util.Arrays.sort(values);
+            result[k] = values[values.length / 2];
+        }
+
+        return result;
+    }
+
+    private void trackFrame(Image image) {
+
+        Image.Plane plane = image.getPlanes()[0];
+        int w = image.getWidth();
+        int h = image.getHeight();
+
+        if (ballColor == null) {
+            ballColor = sampleColor(plane, w, h);
+            return;
+        }
+
+        float px = position.x + velocity.x;
+        float py = position.y + velocity.y;
+        float reach = ballRadius * 6 * (1 + Math.min(missed, 3));
+
+        int left = Math.max(0, (int) Math.max(trackArea.left, px - reach));
+        int right = Math.min(w - 1, (int) Math.min(trackArea.right, px + reach));
+        int top = Math.max(0, (int) Math.max(trackArea.top, py - reach));
+        int bottom = Math.min(h - 1, (int) Math.min(trackArea.bottom, py + reach));
+
+        int[] color = new int[3];
+        double bestDistance = Double.MAX_VALUE;
+        PointF best = null;
+
+        for (int y = top; y <= bottom; y += 4) {
+            for (int x = left; x <= right; x += 4) {
+
+                double d = Math.hypot(x - px, y - py);
+
+                if (d >= bestDistance) {
+                    continue;
+                }
+
+                readPixel(plane, x, y, color);
+
+                if (isBallColor(color) &&
+                        density(plane, w, h, x, y, null) > 0.35f) {
+                    bestDistance = d;
+                    best = new PointF(x, y);
+                }
+            }
+        }
+
+        if (best == null) {
+            missed++;
+            return;
+        }
+
+        // توسيط الموضع على الكرة
+        for (int i = 0; i < 3; i++) {
+            density(plane, w, h, best.x, best.y, best);
+        }
+
+        float stepX = best.x - position.x;
+        float stepY = best.y - position.y;
+
+        velocity.set(stepX / (1 + missed), stepY / (1 + missed));
+        position.set(best.x, best.y);
+        missed = 0;
+
+        if (Math.hypot(best.x - start.x, best.y - start.y) > ballRadius) {
+            ballMoved = true;
+        }
+
+        if (Math.hypot(stepX, stepY) > 2) {
+            lastMoveTime = SystemClock.uptimeMillis();
+        }
+
+        trail.add(new PointF(best.x, best.y));
+    }
+
     private int dp(int value) {
 
         return Math.round(
@@ -1238,6 +1530,11 @@ public class OverlayService extends Service {
                 Color.rgb(46, 125, 50),
                 v -> {
 
+                    if (tracking) {
+                        stopTracking();
+                        return;
+                    }
+
                     editing = !editing;
                     applyMode();
                 }
@@ -1252,6 +1549,20 @@ public class OverlayService extends Service {
                     table.direct = !table.direct;
                     paintButton((Button) v, Color.rgb(2, 119, 189), table.direct);
                     table.invalidate();
+                }
+        );
+
+        addButton(
+                layout,
+                "قياس",
+                Color.rgb(0, 121, 107),
+                v -> {
+
+                    if (tracking) {
+                        stopTracking();
+                    } else {
+                        startTracking();
+                    }
                 }
         );
 
@@ -1340,6 +1651,8 @@ public class OverlayService extends Service {
     }
 
     private void showBubble() {
+
+        stopTracking();
 
         remove(table);
         remove(bar);
@@ -1540,6 +1853,37 @@ public class OverlayService extends Service {
 
         boolean direct = false;
 
+        // أثناء القياس لا نرسم شيئا
+        boolean tracking = false;
+
+        private final List<PointF> trail = new ArrayList<>();
+
+        PointF firstBallOnScreen() {
+
+            if (points.isEmpty()) {
+                return null;
+            }
+
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+
+            return new PointF(loc[0] + points.get(0).x, loc[1] + points.get(0).y);
+        }
+
+        void setTrail(List<PointF> screenPoints) {
+
+            clear();
+
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+
+            for (PointF p : screenPoints) {
+                trail.add(new PointF(p.x - loc[0], p.y - loc[1]));
+            }
+
+            invalidate();
+        }
+
         // الكرات الموجودة على الطاولة (إحداثيات هذه النافذة)
         private final List<PointF> balls = new ArrayList<>();
 
@@ -1621,6 +1965,7 @@ public class OverlayService extends Service {
         void clear() {
 
             points.clear();
+            trail.clear();
             resetBank();
 
             dragged = null;
@@ -1843,6 +2188,42 @@ public class OverlayService extends Service {
             }
 
             cushions.add(side);
+        }
+
+        // وسط فتحة الحفرة: نقطة التصويب في الضربة المباشرة
+        private PointF mouthOf(PointF pocket) {
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            float w = right - left;
+            float inward = w * 0.01f;
+            float[][] pockets = pockets();
+
+            for (int i = 0; i < pockets.length; i++) {
+
+                if (Math.hypot(pockets[i][0] - pocket.x,
+                        pockets[i][1] - pocket.y) > w * 0.02f) {
+                    continue;
+                }
+
+                float y = i < 3 ? top : bottom;
+
+                // الحفرتان الوسطيتان
+                if (i == 1 || i == 4) {
+                    return new PointF((left + right) / 2, y);
+                }
+
+                float x = (i == 0 || i == 3)
+                        ? left + inward : right - inward;
+
+                return new PointF(x, i < 3 ? y + inward : y - inward);
+            }
+
+            // حفرة حركها المستخدم بيده: تبقى كما هي
+            return pocket;
         }
 
         // مواضع الحفر الست
@@ -2137,6 +2518,20 @@ public class OverlayService extends Service {
 
             super.onDraw(c);
 
+            if (tracking) {
+                return;
+            }
+
+            // أثر الكرة المسجل
+            for (int i = 0; i < trail.size(); i++) {
+
+                if (i > 0) {
+                    line(c, trail.get(i - 1), trail.get(i), Color.YELLOW);
+                }
+
+                circle(c, trail.get(i), 3, Color.WHITE);
+            }
+
             if (editing) {
 
                 paint.setStyle(
@@ -2195,7 +2590,7 @@ public class OverlayService extends Service {
 
             // مباشر: بدون ارتداد وبدون أي فحص
             if (direct) {
-                line(c, ball, pocket, Color.CYAN);
+                line(c, ball, mouthOf(pocket), Color.CYAN);
                 return;
             }
 
