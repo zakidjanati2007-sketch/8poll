@@ -2475,6 +2475,39 @@ public class OverlayService extends Service {
             return pocket;
         }
 
+        // هل يعبر الخط الأخير الحافة بعيدا عن فتحة الحفرة؟
+        private boolean crossesCushion(PointF from, PointF to) {
+
+            float opening = Math.abs(bottomRight.x - topLeft.x) * 0.055f;
+
+            for (int side = 0; side < 4; side++) {
+
+                boolean horizontal = side < 2;
+                float wall = wallAt(side);
+                float a = horizontal ? from.y : from.x;
+                float b = horizontal ? to.y : to.x;
+                boolean lowSide = side == 0 || side == 2;
+
+                if (lowSide ? b >= wall : b <= wall) {
+                    continue;
+                }
+
+                if (Math.abs(b - a) < 1f) {
+                    return true;
+                }
+
+                float t = Math.max(0f, Math.min(1f, (wall - a) / (b - a)));
+                float x = from.x + t * (to.x - from.x);
+                float y = from.y + t * (to.y - from.y);
+
+                if (Math.hypot(to.x - x, to.y - y) > opening) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         // مواضع الحفر الست
         private float[][] pockets() {
 
@@ -2929,18 +2962,8 @@ public class OverlayService extends Service {
                 return;
             }
 
-            List<PointF> path = bankPath(ball, pocket, 1f);
+            List<PointF> path = bankPath(ball, mouthOf(pocket), 1f);
             int level = path == null ? 0 : levelFor(path);
-
-            // الضربة الخفيفة ترتد بزاوية أوسع من المرآة
-            if (level == 1) {
-
-                List<PointF> slow = bankPath(ball, pocket, 1.35f);
-
-                if (slow != null) {
-                    path = slow;
-                }
-            }
 
             if (path == null) {
                 message(c, "غير ممكن", pocket);
@@ -2960,6 +2983,7 @@ public class OverlayService extends Service {
                 PointF obstacle = blocker(from, to, ball);
 
                 boolean blocked = obstacle != null ||
+                        (last && crossesCushion(from, to)) ||
                         fallsInPocket(from, to, last ? pocket : null);
 
                 line(c, from, to,
