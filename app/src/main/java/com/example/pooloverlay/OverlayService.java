@@ -33,10 +33,6 @@ public class OverlayService extends Service {
     private LinearLayout bar;
     private TextView bubble;
     private Button closeBtn;
-
-    // أزرار حفظ مسافة كل سرعة، تظهر بعد القياس
-    private LinearLayout saveBar;
-    private float lastDistance;
     private WindowManager.LayoutParams closeParams;
 
     private WindowManager.LayoutParams tableParams;
@@ -1123,40 +1119,6 @@ public class OverlayService extends Service {
         return total > 0 && different * 2 > total;
     }
 
-    private void showSaveBar() {
-
-        remove(saveBar);
-
-        saveBar = new LinearLayout(this);
-        saveBar.setOrientation(LinearLayout.HORIZONTAL);
-
-        for (int i = 1; i <= 3; i++) {
-
-            final int level = i;
-
-            addButton(saveBar, "حفظ " + level, Color.rgb(2, 119, 189), v -> {
-
-                getSharedPreferences("speed", MODE_PRIVATE)
-                        .edit()
-                        .putFloat("dist" + level, lastDistance)
-                        .apply();
-
-                Toast.makeText(this, "حفظت مسافة السرعة " + level,
-                        Toast.LENGTH_SHORT).show();
-
-                remove(saveBar);
-                table.clear();
-            });
-        }
-
-        WindowManager.LayoutParams p = newParams(
-                WindowManager.LayoutParams.WRAP_CONTENT);
-
-        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-
-        wm.addView(saveBar, p);
-    }
-
     private void startTracking() {
 
         PointF ball = table.firstBallOnScreen();
@@ -1182,7 +1144,6 @@ public class OverlayService extends Service {
         velocity.set(0, 0);
         trail.clear();
         trailTimes.clear();
-        remove(saveBar);
         trackStartTime = SystemClock.uptimeMillis();
         tracking = true;
 
@@ -1242,9 +1203,6 @@ public class OverlayService extends Service {
         if (ballMoved) {
             table.setTrail(trail);
             table.setReport(analyze(trail, trailTimes, trackArea));
-            lastDistance = distance(trail) /
-                    (trackArea.right - trackArea.left);
-            showSaveBar();
             Toast.makeText(this, "سجلت " + trail.size() + " موضعا للكرة",
                     Toast.LENGTH_LONG).show();
         } else {
@@ -1805,7 +1763,6 @@ public class OverlayService extends Service {
                 "مسح",
                 Color.rgb(97, 97, 97),
                 v -> {
-                    remove(saveBar);
                     table.clear();
                 }
         );
@@ -1894,7 +1851,6 @@ public class OverlayService extends Service {
         remove(table);
         remove(bar);
         remove(closeBtn);
-        remove(saveBar);
 
         if (bubble.getParent() == null) {
 
@@ -2073,7 +2029,6 @@ public class OverlayService extends Service {
         remove(table);
         remove(bar);
         remove(closeBtn);
-        remove(saveBar);
         remove(bubble);
 
         super.onDestroy();
@@ -2595,35 +2550,61 @@ public class OverlayService extends Service {
             return best;
         }
 
-        // أقل سرعة محفوظة تكفي: 1..3، أو 4 إن لم تكف، أو 0 بلا قياس
-        private int levelFor(List<PointF> path) {
+        // قياساتك: موضع السحب، والمسافة المقطوعة (بعرض الطاولة الطويل)
+        private static final float[][] PULLS = {
+                {2f, 0.69f}, {3f, 1.24f}, {4f, 1.87f},
+                {4.5f, 2.23f}, {5f, 2.72f}
+        };
 
-            SharedPreferences prefs = getContext()
-                    .getSharedPreferences("speed", Context.MODE_PRIVATE);
+        // موضع السحب المناسب للمسار، أو -1 إذا لا توجد
+        static float pullFor(List<PointF> path, float width) {
 
-            float width = Math.abs(bottomRight.x - topLeft.x);
-            float needed = distance(path) / width * 1.05f;
-            boolean saved = false;
+            float total = 0;
+            float lastBounce = 0;
 
-            for (int level = 1; level <= 3; level++) {
+            for (int i = 1; i < path.size(); i++) {
 
-                float reached = prefs.getFloat("dist" + level, 0);
+                total += (float) Math.hypot(
+                        path.get(i).x - path.get(i - 1).x,
+                        path.get(i).y - path.get(i - 1).y);
 
-                if (reached >= needed) {
-                    return level;
+                if (i == path.size() - 2) {
+                    lastBounce = total;
                 }
-
-                saved |= reached > 0;
             }
 
-            return saved ? 4 : 0;
+            // يجب أن تصل، وأن تبقى سريعة عند آخر ارتداد لتتبع الخط
+            float needed = Math.max(
+                    total * 1.05f, lastBounce / 0.6f) / width;
+
+            boolean bank = path.size() > 2;
+            float minimum = bank ? 3f : 2f;
+
+            if (needed > PULLS[PULLS.length - 1][1]) {
+                return -1;
+            }
+
+            for (int i = 1; i < PULLS.length; i++) {
+
+                if (needed <= PULLS[i][1]) {
+
+                    float share = (needed - PULLS[i - 1][1]) /
+                            (PULLS[i][1] - PULLS[i - 1][1]);
+
+                    float pull = PULLS[i - 1][0] +
+                            share * (PULLS[i][0] - PULLS[i - 1][0]);
+
+                    return Math.max(minimum, pull);
+                }
+            }
+
+            return -1;
         }
 
-        private void advice(Canvas c, int level) {
+        private void advice(Canvas c, List<PointF> path) {
 
-            if (level == 0) {
-                return;
-            }
+            float pull = pullFor(
+                    path, Math.abs(bottomRight.x - topLeft.x));
 
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.YELLOW);
@@ -2631,8 +2612,9 @@ public class OverlayService extends Service {
             paint.setTextAlign(Paint.Align.CENTER);
 
             c.drawText(
-                    level == 4 ? "أبعد من السرعات المحفوظة"
-                            : "للبيضاء: اضرب بسرعة " + level,
+                    pull < 0 ? "لا توجد"
+                            : "اسحب إلى " + String.format(
+                                    java.util.Locale.US, "%.1f", pull),
                     (topLeft.x + bottomRight.x) / 2,
                     Math.min(topLeft.y, bottomRight.y) + 22 * unit,
                     paint
@@ -2948,7 +2930,7 @@ public class OverlayService extends Service {
             // مباشر: بدون ارتداد وبدون أي فحص
             if (direct) {
                 line(c, ball, mouthOf(pocket), Color.CYAN);
-                advice(c, levelFor(java.util.Arrays.asList(ball, mouthOf(pocket))));
+                advice(c, java.util.Arrays.asList(ball, mouthOf(pocket)));
                 return;
             }
 
@@ -2963,7 +2945,6 @@ public class OverlayService extends Service {
             }
 
             List<PointF> path = bankPath(ball, mouthOf(pocket), 1f);
-            int level = path == null ? 0 : levelFor(path);
 
             if (path == null) {
                 message(c, "غير ممكن", pocket);
@@ -2971,8 +2952,6 @@ public class OverlayService extends Service {
             }
 
             boolean possible = true;
-
-            advice(c, level);
 
             for (int i = 0; i + 1 < path.size(); i++) {
 
@@ -3002,7 +2981,9 @@ public class OverlayService extends Service {
                 possible &= !blocked;
             }
 
-            if (!possible) {
+            if (possible) {
+                advice(c, path);
+            } else {
                 message(c, "غير ممكن", pocket);
             }
         }
