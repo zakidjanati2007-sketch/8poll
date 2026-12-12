@@ -33,6 +33,10 @@ public class OverlayService extends Service {
     private LinearLayout bar;
     private TextView bubble;
     private Button closeBtn;
+
+    // أزرار حفظ مسافة كل سرعة، تظهر بعد القياس
+    private LinearLayout saveBar;
+    private float lastDistance;
     private WindowManager.LayoutParams closeParams;
 
     private WindowManager.LayoutParams tableParams;
@@ -1119,6 +1123,40 @@ public class OverlayService extends Service {
         return total > 0 && different * 2 > total;
     }
 
+    private void showSaveBar() {
+
+        remove(saveBar);
+
+        saveBar = new LinearLayout(this);
+        saveBar.setOrientation(LinearLayout.HORIZONTAL);
+
+        for (int i = 1; i <= 3; i++) {
+
+            final int level = i;
+
+            addButton(saveBar, "حفظ " + level, Color.rgb(2, 119, 189), v -> {
+
+                getSharedPreferences("speed", MODE_PRIVATE)
+                        .edit()
+                        .putFloat("dist" + level, lastDistance)
+                        .apply();
+
+                Toast.makeText(this, "حفظت مسافة السرعة " + level,
+                        Toast.LENGTH_SHORT).show();
+
+                remove(saveBar);
+                table.clear();
+            });
+        }
+
+        WindowManager.LayoutParams p = newParams(
+                WindowManager.LayoutParams.WRAP_CONTENT);
+
+        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+
+        wm.addView(saveBar, p);
+    }
+
     private void startTracking() {
 
         PointF ball = table.firstBallOnScreen();
@@ -1144,6 +1182,7 @@ public class OverlayService extends Service {
         velocity.set(0, 0);
         trail.clear();
         trailTimes.clear();
+        remove(saveBar);
         trackStartTime = SystemClock.uptimeMillis();
         tracking = true;
 
@@ -1203,6 +1242,9 @@ public class OverlayService extends Service {
         if (ballMoved) {
             table.setTrail(trail);
             table.setReport(analyze(trail, trailTimes, trackArea));
+            lastDistance = distance(trail) /
+                    (trackArea.right - trackArea.left);
+            showSaveBar();
             Toast.makeText(this, "سجلت " + trail.size() + " موضعا للكرة",
                     Toast.LENGTH_LONG).show();
         } else {
@@ -1501,6 +1543,9 @@ public class OverlayService extends Service {
         report.add(String.format(java.util.Locale.US,
                 "bounces %d  points %d", bounces.size(), p.size()));
 
+        report.add(String.format(java.util.Locale.US,
+                "distance %.2f", distance(p) / width));
+
         if (speeds > 0) {
             report.add(String.format(java.util.Locale.US,
                     "AVG speed kept %.0f%%", 100 * sumSpeed / speeds));
@@ -1517,6 +1562,19 @@ public class OverlayService extends Service {
         }
 
         return report;
+    }
+
+    private static float distance(List<PointF> p) {
+
+        float total = 0;
+
+        for (int i = 1; i < p.size(); i++) {
+            total += (float) Math.hypot(
+                    p.get(i).x - p.get(i - 1).x,
+                    p.get(i).y - p.get(i - 1).y);
+        }
+
+        return total;
     }
 
     private static float wallDistance(PointF p, RectF area, boolean x) {
@@ -1737,7 +1795,10 @@ public class OverlayService extends Service {
                 layout,
                 "مسح",
                 Color.rgb(97, 97, 97),
-                v -> table.clear()
+                v -> {
+                    remove(saveBar);
+                    table.clear();
+                }
         );
 
         addButton(
@@ -1824,6 +1885,7 @@ public class OverlayService extends Service {
         remove(table);
         remove(bar);
         remove(closeBtn);
+        remove(saveBar);
 
         if (bubble.getParent() == null) {
 
@@ -2002,6 +2064,7 @@ public class OverlayService extends Service {
         remove(table);
         remove(bar);
         remove(closeBtn);
+        remove(saveBar);
         remove(bubble);
 
         super.onDestroy();
@@ -2490,6 +2553,50 @@ public class OverlayService extends Service {
             return best;
         }
 
+        // أقل سرعة محفوظة تكفي: 1..3، أو 4 إن لم تكف، أو 0 بلا قياس
+        private int levelFor(List<PointF> path) {
+
+            SharedPreferences prefs = getContext()
+                    .getSharedPreferences("speed", Context.MODE_PRIVATE);
+
+            float width = Math.abs(bottomRight.x - topLeft.x);
+            float needed = distance(path) / width * 1.05f;
+            boolean saved = false;
+
+            for (int level = 1; level <= 3; level++) {
+
+                float reached = prefs.getFloat("dist" + level, 0);
+
+                if (reached >= needed) {
+                    return level;
+                }
+
+                saved |= reached > 0;
+            }
+
+            return saved ? 4 : 0;
+        }
+
+        private void advice(Canvas c, int level) {
+
+            if (level == 0) {
+                return;
+            }
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.YELLOW);
+            paint.setTextSize(16 * unit);
+            paint.setTextAlign(Paint.Align.CENTER);
+
+            c.drawText(
+                    level == 4 ? "أبعد من السرعات المحفوظة"
+                            : "للبيضاء: اضرب بسرعة " + level,
+                    (topLeft.x + bottomRight.x) / 2,
+                    Math.min(topLeft.y, bottomRight.y) + 22 * unit,
+                    paint
+            );
+        }
+
         private void drawReport(Canvas c) {
 
             float x = Math.min(topLeft.x, bottomRight.x) + 20 * unit;
@@ -2649,24 +2756,26 @@ public class OverlayService extends Service {
         }
 
         // انعكاس نقطة خلف الحافة (طريقة المرآة)
-        private PointF mirror(PointF p, int side) {
+        private PointF mirror(PointF p, int side, float k) {
 
             float wall = wallAt(side);
 
             return side < 2
-                    ? new PointF(p.x, 2 * wall - p.y)
-                    : new PointF(2 * wall - p.x, p.y);
+                    ? new PointF(p.x, wall + k * (wall - p.y))
+                    : new PointF(wall + k * (wall - p.x), p.y);
         }
 
         // الكرة ثم نقاط الارتداد ثم الحفرة، أو null إذا لم يمكن
-        private List<PointF> bankPath(PointF ball, PointF pocket) {
+        private List<PointF> bankPath(
+                PointF ball, PointF pocket, float firstFactor) {
 
             int n = cushions.size();
             PointF[] images = new PointF[n];
             PointF image = pocket;
 
             for (int i = n - 1; i >= 0; i--) {
-                image = mirror(image, cushions.get(i));
+                image = mirror(image, cushions.get(i),
+                        i == 0 ? firstFactor : 1f);
                 images[i] = image;
             }
 
@@ -2797,6 +2906,7 @@ public class OverlayService extends Service {
             // مباشر: بدون ارتداد وبدون أي فحص
             if (direct) {
                 line(c, ball, mouthOf(pocket), Color.CYAN);
+                advice(c, levelFor(java.util.Arrays.asList(ball, mouthOf(pocket))));
                 return;
             }
 
@@ -2810,7 +2920,18 @@ public class OverlayService extends Service {
                 return;
             }
 
-            List<PointF> path = bankPath(ball, pocket);
+            List<PointF> path = bankPath(ball, pocket, 1f);
+            int level = path == null ? 0 : levelFor(path);
+
+            // الضربة الخفيفة ترتد بزاوية أوسع من المرآة
+            if (level == 1) {
+
+                List<PointF> slow = bankPath(ball, pocket, 1.35f);
+
+                if (slow != null) {
+                    path = slow;
+                }
+            }
 
             if (path == null) {
                 message(c, "غير ممكن", pocket);
@@ -2818,6 +2939,8 @@ public class OverlayService extends Service {
             }
 
             boolean possible = true;
+
+            advice(c, level);
 
             for (int i = 0; i + 1 < path.size(); i++) {
 
