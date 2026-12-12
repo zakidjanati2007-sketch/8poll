@@ -72,6 +72,7 @@ public class OverlayService extends Service {
     private int missed;
     private RectF trackArea;
     private final List<PointF> trail = new ArrayList<>();
+    private final List<Long> trailTimes = new ArrayList<>();
     private final Runnable watchdog = this::checkTracking;
     private final Runnable attachTracking = () -> {
         if (tracking && virtualDisplay != null && imageReader != null) {
@@ -1142,6 +1143,7 @@ public class OverlayService extends Service {
         position.set(ball.x, ball.y);
         velocity.set(0, 0);
         trail.clear();
+        trailTimes.clear();
         trackStartTime = SystemClock.uptimeMillis();
         tracking = true;
 
@@ -1200,6 +1202,7 @@ public class OverlayService extends Service {
 
         if (ballMoved) {
             table.setTrail(trail);
+            table.setReport(analyze(trail, trailTimes, trackArea));
             Toast.makeText(this, "سجلت " + trail.size() + " موضعا للكرة",
                     Toast.LENGTH_LONG).show();
         } else {
@@ -1375,7 +1378,171 @@ public class OverlayService extends Service {
             lastMoveTime = SystemClock.uptimeMillis();
         }
 
-        trail.add(new PointF(best.x, best.y));
+        // لا نسجل الكرة وهي واقفة قبل الضربة
+        if (ballMoved) {
+            trail.add(new PointF(best.x, best.y));
+            trailTimes.add(image.getTimestamp());
+        }
+    }
+
+    // تحليل الأثر: زوايا الارتداد والسرعة والتباطؤ
+    static List<String> analyze(
+            List<PointF> p, List<Long> times, RectF area) {
+
+        List<String> report = new ArrayList<>();
+        float width = area.right - area.left;
+        float near = width * 0.045f;
+        List<Integer> bounces = new ArrayList<>();
+        List<Boolean> sideWall = new ArrayList<>();
+
+        // الارتداد: انعكاس الاتجاه قرب حافة
+        for (int i = 2; i + 2 < p.size(); i++) {
+
+            PointF a = p.get(i - 2);
+            PointF m = p.get(i);
+            PointF b = p.get(i + 2);
+
+            boolean x = (m.x - a.x) * (b.x - m.x) < 0 &&
+                    Math.min(m.x - area.left, area.right - m.x) < near;
+
+            boolean y = (m.y - a.y) * (b.y - m.y) < 0 &&
+                    Math.min(m.y - area.top, area.bottom - m.y) < near;
+
+            if ((x || y) && (bounces.isEmpty() ||
+                    i - bounces.get(bounces.size() - 1) > 4)) {
+
+                // نختار أقرب موضع إلى الحافة
+                int best = i;
+
+                for (int k = i - 1; k <= i + 1; k++) {
+                    if (wallDistance(p.get(k), area, x) <
+                            wallDistance(p.get(best), area, x)) {
+                        best = k;
+                    }
+                }
+
+                bounces.add(best);
+                sideWall.add(x);
+            }
+        }
+
+        double sumAngle = 0;
+        double sumSpeed = 0;
+        int angles = 0;
+        int speeds = 0;
+
+        for (int n = 0; n < bounces.size(); n++) {
+
+            int i = bounces.get(n);
+            int previous = n == 0 ? 0 : bounces.get(n - 1) + 1;
+            int next = n + 1 == bounces.size()
+                    ? p.size() - 1 : bounces.get(n + 1) - 1;
+
+            int from = Math.max(previous, i - 6);
+            int to = Math.min(next, i + 6);
+
+            if (i - 1 - from < 2 || to - i - 1 < 2) {
+                continue;
+            }
+
+            boolean x = sideWall.get(n);
+            double in = angle(p.get(from), p.get(i - 1), x);
+            double out = angle(p.get(i + 1), p.get(to), x);
+            double v1 = speed(p, times, from, i - 1) / width;
+            double v2 = speed(p, times, i + 1, to) / width;
+
+            if (v1 <= 0) {
+                continue;
+            }
+
+            report.add(String.format(java.util.Locale.US,
+                    "%d) in %.1f°  out %.1f°  v %.2f>%.2f  (%.0f%%)",
+                    n + 1, in, out, v1, v2, 100 * v2 / v1));
+
+            sumSpeed += v2 / v1;
+            speeds++;
+
+            // النسبة غير موثوقة عندما تكون الزاوية صغيرة جدا
+            if (in > 8 && in < 82) {
+                sumAngle += Math.tan(Math.toRadians(out)) /
+                        Math.tan(Math.toRadians(in));
+                angles++;
+            }
+        }
+
+        // التباطؤ: من الأجزاء المستقيمة الطويلة
+        List<Double> slowing = new ArrayList<>();
+        int begin = 0;
+
+        for (int n = 0; n <= bounces.size(); n++) {
+
+            int end = n == bounces.size() ? p.size() - 1 : bounces.get(n) - 1;
+            int third = (end - begin) / 3;
+
+            if (third >= 4) {
+
+                double v1 = speed(p, times, begin, begin + third);
+                double v2 = speed(p, times, end - third, end);
+                double dt = ((times.get(end - third) + times.get(end)) -
+                        (times.get(begin) + times.get(begin + third))) / 2e9;
+
+                if (dt > 0) {
+                    slowing.add((v1 - v2) / width / dt);
+                }
+            }
+
+            if (n < bounces.size()) {
+                begin = bounces.get(n) + 1;
+            }
+        }
+
+        java.util.Collections.sort(slowing);
+
+        report.add(String.format(java.util.Locale.US,
+                "bounces %d  points %d", bounces.size(), p.size()));
+
+        if (speeds > 0) {
+            report.add(String.format(java.util.Locale.US,
+                    "AVG speed kept %.0f%%", 100 * sumSpeed / speeds));
+        }
+
+        if (angles > 0) {
+            report.add(String.format(java.util.Locale.US,
+                    "AVG tan(out)/tan(in) %.3f", sumAngle / angles));
+        }
+
+        if (!slowing.isEmpty()) {
+            report.add(String.format(java.util.Locale.US,
+                    "friction %.3f", slowing.get(slowing.size() / 2)));
+        }
+
+        return report;
+    }
+
+    private static float wallDistance(PointF p, RectF area, boolean x) {
+
+        return x ? Math.min(p.x - area.left, area.right - p.x)
+                : Math.min(p.y - area.top, area.bottom - p.y);
+    }
+
+    // الزاوية مع العمودي على الحافة
+    private static double angle(PointF a, PointF b, boolean sideWall) {
+
+        double dx = Math.abs(b.x - a.x);
+        double dy = Math.abs(b.y - a.y);
+
+        return Math.toDegrees(
+                sideWall ? Math.atan2(dy, dx) : Math.atan2(dx, dy));
+    }
+
+    private static double speed(
+            List<PointF> p, List<Long> times, int from, int to) {
+
+        double seconds = (times.get(to) - times.get(from)) / 1e9;
+
+        return seconds <= 0 ? 0 :
+                Math.hypot(p.get(to).x - p.get(from).x,
+                        p.get(to).y - p.get(from).y) / seconds;
     }
 
     private int dp(int value) {
@@ -1858,6 +2025,15 @@ public class OverlayService extends Service {
 
         private final List<PointF> trail = new ArrayList<>();
 
+        private final List<String> report = new ArrayList<>();
+
+        void setReport(List<String> lines) {
+
+            report.clear();
+            report.addAll(lines);
+            invalidate();
+        }
+
         PointF firstBallOnScreen() {
 
             if (points.isEmpty()) {
@@ -1966,6 +2142,7 @@ public class OverlayService extends Service {
 
             points.clear();
             trail.clear();
+            report.clear();
             resetBank();
 
             dragged = null;
@@ -2313,6 +2490,28 @@ public class OverlayService extends Service {
             return best;
         }
 
+        private void drawReport(Canvas c) {
+
+            float x = Math.min(topLeft.x, bottomRight.x) + 20 * unit;
+            float y = (topLeft.y + bottomRight.y) / 2 -
+                    report.size() * 9 * unit;
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setTextAlign(Paint.Align.LEFT);
+            paint.setTextSize(14 * unit);
+
+            paint.setColor(Color.argb(210, 0, 0, 0));
+            c.drawRect(x - 8 * unit, y - 18 * unit,
+                    x + 330 * unit, y + report.size() * 18 * unit, paint);
+
+            paint.setColor(Color.WHITE);
+
+            for (String text : report) {
+                c.drawText(text, x, y, paint);
+                y += 18 * unit;
+            }
+        }
+
         private void message(Canvas c, String text, PointF at) {
 
             paint.setStyle(Paint.Style.FILL);
@@ -2438,12 +2637,15 @@ public class OverlayService extends Service {
             c.drawCircle(p.x, p.y, unit, paint);
         }
 
+        // مركز الكرة يرتد قبل خط الحافة بمقدار نصف قطرها
         private float wallAt(int side) {
 
-            return side == 0 ? Math.min(topLeft.y, bottomRight.y) :
-                    side == 1 ? Math.max(topLeft.y, bottomRight.y) :
-                    side == 2 ? Math.min(topLeft.x, bottomRight.x) :
-                    Math.max(topLeft.x, bottomRight.x);
+            float inset = Math.abs(bottomRight.x - topLeft.x) * 0.0172f;
+
+            return side == 0 ? Math.min(topLeft.y, bottomRight.y) + inset :
+                    side == 1 ? Math.max(topLeft.y, bottomRight.y) - inset :
+                    side == 2 ? Math.min(topLeft.x, bottomRight.x) + inset :
+                    Math.max(topLeft.x, bottomRight.x) - inset;
         }
 
         // انعكاس نقطة خلف الحافة (طريقة المرآة)
@@ -2530,6 +2732,10 @@ public class OverlayService extends Service {
                 }
 
                 circle(c, trail.get(i), 3, Color.WHITE);
+            }
+
+            if (!report.isEmpty()) {
+                drawReport(c);
             }
 
             if (editing) {
