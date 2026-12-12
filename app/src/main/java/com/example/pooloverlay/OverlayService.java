@@ -54,6 +54,10 @@ public class OverlayService extends Service {
 
     private boolean openCvInitialized = false;
 
+    private boolean scanning = false;
+
+    private boolean bubbleOnLeft = true;
+
     // المهمة التي تنتظر الصورة، وتكون null عندما لا نلتقط شيئا
     private Runnable pendingCapture;
 
@@ -173,6 +177,9 @@ public class OverlayService extends Service {
 
         super.onConfigurationChanged(config);
 
+        // إعادة الفقاعة إلى الحافة بعد تدوير الشاشة
+        snapBubble();
+
         if (virtualDisplay == null) {
             return;
         }
@@ -260,6 +267,19 @@ public class OverlayService extends Service {
         );
 
         bubbleParams.y = dp(120);
+
+        // السماح للفقاعة بالخروج من حافة الشاشة
+        bubbleParams.flags |=
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            bubbleParams.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams
+                            .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        bubbleParams.x = -dp(23);
 
         bubble = createBubble();
 
@@ -861,156 +881,192 @@ public class OverlayService extends Service {
         }
     }
 
-    // إخفاء رسوماتنا ثم التقاط صورة والبحث عن الطاولة
-    private void autoTable() {
+    // إخفاء رسوماتنا ثم التقاط صورة والبحث عن كل الكرات
+    private void scanBalls() {
 
+        if (scanning || pendingCapture != null) {
+            return;
+        }
+
+        scanning = true;
         table.setVisibility(View.INVISIBLE);
         bar.setVisibility(View.INVISIBLE);
 
-        mainHandler.postDelayed(() -> captureFrame(() -> {
+        mainHandler.postDelayed(() -> {
 
-            android.graphics.Rect found = findTable();
-
-            table.setVisibility(View.VISIBLE);
-            bar.setVisibility(View.VISIBLE);
-
-            if (found != null) {
-                table.setTable(found);
-            } else {
-                Toast.makeText(
-                        this,
-                        "لم أجد الطاولة",
-                        Toast.LENGTH_SHORT
-                ).show();
+            if (pendingCapture != null) {
+                showAfterScan(null);
+                return;
             }
 
-        }), 400);
+            captureFrame(() -> showAfterScan(findBalls(table.screenRect())));
+
+        }, 300);
     }
 
-    // الطاولة: من وسط الشاشة نحو الخارج حتى حافة الوسادة اللامعة
-    private android.graphics.Rect findTable() {
+    private void showAfterScan(List<PointF> found) {
+
+        scanning = false;
+        table.setVisibility(View.VISIBLE);
+        bar.setVisibility(View.VISIBLE);
+        table.setBalls(found);
+
+        if (found == null) {
+            Toast.makeText(
+                    this,
+                    "تعذّر فحص الكرات، اضغط الحافة مرة أخرى",
+                    Toast.LENGTH_SHORT
+            ).show();
+        }
+    }
+
+    // كل الكرات داخل الطاولة (إحداثيات الشاشة)، أو null إذا فشل الفحص
+    private List<PointF> findBalls(RectF area) {
 
         if (!openCvInitialized) {
             openCvInitialized = OpenCVLoader.initLocal();
         }
 
-        Bitmap frame;
-
-        synchronized (this) {
-            if (!openCvInitialized ||
-                    latestFrame == null ||
-                    latestFrame.isRecycled()) {
-                return null;
-            }
-            frame = latestFrame.copy(Bitmap.Config.ARGB_8888, false);
+        if (!openCvInitialized ||
+                latestFrame == null ||
+                latestFrame.isRecycled()) {
+            return null;
         }
+
+        Bitmap frame = latestFrame.copy(Bitmap.Config.ARGB_8888, false);
 
         Mat source = new Mat();
         Mat gray = new Mat();
+        Mat circles = new Mat();
+        Mat region = null;
 
         try {
 
             org.opencv.android.Utils.bitmapToMat(frame, source);
 
-            int w = source.cols();
-            int h = source.rows();
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(m);
 
-            if (w < h) {
+            float scaleX = (float) source.cols() / m.widthPixels;
+            float scaleY = (float) source.rows() / m.heightPixels;
+
+            int left = Math.max(0, Math.round(area.left * scaleX));
+            int top = Math.max(0, Math.round(area.top * scaleY));
+            int right = Math.min(source.cols(), Math.round(area.right * scaleX));
+            int bottom = Math.min(source.rows(), Math.round(area.bottom * scaleY));
+
+            if (right <= left || bottom <= top) {
                 return null;
             }
 
-            Imgproc.cvtColor(source, gray, Imgproc.COLOR_RGBA2GRAY);
+            region = source.submat(top, bottom, left, right);
 
-            byte[] pixels = new byte[w * h];
-            gray.get(0, 0, pixels);
+            Imgproc.cvtColor(region, gray, Imgproc.COLOR_RGBA2GRAY);
+            Imgproc.GaussianBlur(gray, gray, new Size(5, 5), 1.5);
 
-            // متوسط الإضاءة لكل عمود ولكل سطر (الوسيط يتجاهل الكرات والخطوط)
-            int[] columns = profile(pixels, w, h, true);
-            int[] rows = profile(pixels, w, h, false);
+            float ballScale = area.width() * scaleX;
+            int minR = Math.max(5, Math.round(ballScale / 80f));
+            int maxR = Math.max(minR + 4, Math.round(ballScale / 58f));
 
-            int left = findEdge(columns, w / 5, 0);
-            int right = findEdge(columns, w * 4 / 5, w - 1);
-            int top = findEdge(rows, h * 3 / 10, 0);
-            int bottom = findEdge(rows, h * 7 / 10, h - 1);
+            Imgproc.HoughCircles(
+                    gray, circles, Imgproc.HOUGH_GRADIENT,
+                    1.0, minR * 2, 60, 15, minR, maxR);
 
-            if (left < 0 || right < 0 || top < 0 || bottom < 0) {
-                return null;
+            double[] felt = feltColor(region);
+            List<PointF> result = new ArrayList<>();
+
+            for (int i = 0; i < circles.cols(); i++) {
+
+                double[] c = circles.get(0, i);
+
+                if (c == null || c.length < 3) {
+                    continue;
+                }
+
+                // تجاهل الدوائر التي لونها مثل لون القماش
+                if (!differsFromFelt(region, c, felt)) {
+                    continue;
+                }
+
+                result.add(new PointF(
+                        (float) (c[0] + left) / scaleX,
+                        (float) (c[1] + top) / scaleY));
             }
 
-            // أبعاد ثابتة: طول طاولة البلياردو ضعف عرضها
-            double shape = (double) (right - left) / (bottom - top);
-
-            if (shape < 1.9 || shape > 2.1) {
-                return null;
-            }
-
-            return new android.graphics.Rect(left, top, right, bottom);
+            return result;
 
         } catch (Exception ex) {
 
-            android.util.Log.e(TAG, "TABLE_DETECTION_ERROR", ex);
+            android.util.Log.e(TAG, "BALL_SCAN_ERROR", ex);
             return null;
 
         } finally {
 
+            if (region != null) {
+                region.release();
+            }
+
             source.release();
             gray.release();
+            circles.release();
             frame.recycle();
         }
     }
 
-    private static int[] profile(
-            byte[] pixels, int w, int h, boolean columns) {
+    // لون القماش: وسيط عينات من كل أنحاء الطاولة
+    private static double[] feltColor(Mat region) {
 
-        int[] result = new int[columns ? w : h];
+        double[] result = new double[3];
+        double[][] samples = new double[3][400];
 
-        for (int i = 0; i < result.length; i++) {
+        for (int i = 0; i < 400; i++) {
 
-            List<Integer> values = new ArrayList<>();
+            double[] px = region.get(
+                    (i / 20) * (region.rows() - 1) / 19,
+                    (i % 20) * (region.cols() - 1) / 19);
 
-            if (columns) {
-                for (int y = h * 35 / 100; y < h * 65 / 100; y += 4) {
-                    values.add(pixels[y * w + i] & 255);
-                }
-            } else {
-                for (int x = w * 20 / 100; x < w * 40 / 100; x += 4) {
-                    values.add(pixels[i * w + x] & 255);
-                }
-                for (int x = w * 60 / 100; x < w * 80 / 100; x += 4) {
-                    values.add(pixels[i * w + x] & 255);
-                }
+            for (int k = 0; k < 3; k++) {
+                samples[k][i] = px[k];
             }
+        }
 
-            java.util.Collections.sort(values);
-            result[i] = values.get(values.size() / 2);
+        for (int k = 0; k < 3; k++) {
+            java.util.Arrays.sort(samples[k]);
+            result[k] = samples[k][200];
         }
 
         return result;
     }
 
-    // أول ارتفاع قوي في الإضاءة عند الابتعاد عن وسط الطاولة
-    private static int findEdge(int[] p, int from, int to) {
+    private static boolean differsFromFelt(
+            Mat region, double[] circle, double[] felt) {
 
-        int step = to > from ? 1 : -1;
-        int gap = Math.max(5, p.length / 200);
+        int different = 0;
+        int total = 0;
+        double half = circle[2] * 0.6;
 
-        for (int i = from;
-             i + gap * step >= 0 && i + gap * step < p.length;
-             i += step) {
+        for (int dy = -2; dy <= 2; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
 
-            if (p[i + gap * step] - p[i] > 40) {
+                int x = (int) Math.round(circle[0] + dx * half / 2);
+                int y = (int) Math.round(circle[1] + dy * half / 2);
 
-                for (int k = 0;
-                     k < gap && p[i + step] - p[i] < 8;
-                     k++) {
-                    i += step;
+                if (x < 0 || y < 0 || x >= region.cols() || y >= region.rows()) {
+                    continue;
                 }
 
-                return i;
+                double[] px = region.get(y, x);
+                total++;
+
+                if (Math.abs(px[0] - felt[0]) +
+                        Math.abs(px[1] - felt[1]) +
+                        Math.abs(px[2] - felt[2]) > 60) {
+                    different++;
+                }
             }
         }
 
-        return -1;
+        return total > 0 && different * 2 > total;
     }
 
     private int dp(int value) {
@@ -1070,6 +1126,50 @@ public class OverlayService extends Service {
         return b;
     }
 
+    // مقبض لسحب مستطيل الأزرار
+    private void addDragHandle(LinearLayout parent) {
+
+        TextView handle = new TextView(this);
+
+        handle.setText("≡");
+        handle.setTextColor(Color.WHITE);
+        handle.setTextSize(18f);
+        handle.setGravity(Gravity.CENTER);
+
+        handle.setOnTouchListener(new View.OnTouchListener() {
+
+            private int startX;
+            private int startY;
+            private float downX;
+            private float downY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+
+                    startX = barParams.x;
+                    startY = barParams.y;
+                    downX = e.getRawX();
+                    downY = e.getRawY();
+
+                } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+
+                    barParams.x = startX + (int) (e.getRawX() - downX);
+                    barParams.y = startY + (int) (e.getRawY() - downY);
+                    wm.updateViewLayout(bar, barParams);
+                }
+
+                return true;
+            }
+        });
+
+        parent.addView(
+                handle,
+                new LinearLayout.LayoutParams(dp(60), dp(30))
+        );
+    }
+
     private LinearLayout createBar() {
 
         LinearLayout layout = new LinearLayout(this);
@@ -1081,6 +1181,8 @@ public class OverlayService extends Service {
         layout.setBackgroundColor(
                 Color.argb(210, 22, 24, 28)
         );
+
+        addDragHandle(layout);
 
         modeBtn = addButton(
                 layout,
@@ -1094,21 +1196,17 @@ public class OverlayService extends Service {
 
         addButton(
                 layout,
-                table.cushionName(),
+                "مباشر",
                 v -> {
 
-                    table.nextCushion();
+                    table.direct = !table.direct;
 
-                    ((Button) v).setText(
-                            table.cushionName()
+                    ((Button) v).setTextColor(
+                            table.direct ? Color.rgb(0, 140, 160) : Color.BLACK
                     );
-                }
-        );
 
-        addButton(
-                layout,
-                "طاولة",
-                v -> autoTable()
+                    table.invalidate();
+                }
         );
 
         addButton(
@@ -1211,6 +1309,29 @@ public class OverlayService extends Service {
         }
     }
 
+    // نصف الفقاعة داخل الشاشة ونصفها خارجها
+    private void snapBubble() {
+
+        if (bubble == null) {
+            return;
+        }
+
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        wm.getDefaultDisplay().getRealMetrics(m);
+
+        int half = dp(23);
+        boolean onLeft = bubbleOnLeft;
+
+        bubbleParams.x = onLeft ? -half : m.widthPixels - half;
+
+        // تحريك الرقم إلى النصف الظاهر
+        bubble.setPadding(onLeft ? half : 0, 0, onLeft ? 0 : half, 0);
+
+        if (bubble.getParent() != null) {
+            wm.updateViewLayout(bubble, bubbleParams);
+        }
+    }
+
     private TextView createBubble() {
 
         TextView view = new TextView(this);
@@ -1240,6 +1361,7 @@ public class OverlayService extends Service {
         );
 
         view.setBackground(circle);
+        view.setPadding(dp(23), 0, 0, 0);
 
         final int slop =
                 ViewConfiguration
@@ -1308,16 +1430,13 @@ public class OverlayService extends Service {
 
                                 if (!moved) {
                                     showPanel();
-                                    autoTable();
                                 } else {
-                                    int screenW = getResources()
-                                            .getDisplayMetrics()
-                                            .widthPixels;
-                                    bubbleParams.x =
-                                            bubbleParams.x + v.getWidth() / 2 < screenW / 2
-                                                    ? 0
-                                                    : screenW - v.getWidth();
-                                    wm.updateViewLayout(v, bubbleParams);
+                                    bubbleOnLeft =
+                                            bubbleParams.x + v.getWidth() / 2 <
+                                                    getResources()
+                                                            .getDisplayMetrics()
+                                                            .widthPixels / 2;
+                                    snapBubble();
                                 }
 
                                 return true;
@@ -1362,15 +1481,15 @@ public class OverlayService extends Service {
 
         private static final String TAG = "POOL_DEBUG";
 
-        private final String[] names = {
-                "حافة: أعلى",
-                "حافة: أسفل",
-                "حافة: يسار",
-                "حافة: يمين",
-                "مباشر"
-        };
+        // -1 لم تُختر، 0 أعلى، 1 أسفل، 2 يسار، 3 يمين
+        private int cushion = -1;
 
-        private int cushion = 0;
+        boolean direct = false;
+
+        // الكرات الموجودة على الطاولة (إحداثيات هذه النافذة)
+        private final List<PointF> balls = new ArrayList<>();
+
+        private boolean scanned = false;
 
         boolean editing = false;
 
@@ -1408,21 +1527,47 @@ public class OverlayService extends Service {
                     .density;
         }
 
-        String cushionName() {
-            return names[cushion];
+        RectF screenRect() {
+
+            int[] loc = new int[2];
+            getLocationOnScreen(loc);
+
+            return new RectF(
+                    loc[0] + Math.min(topLeft.x, bottomRight.x),
+                    loc[1] + Math.min(topLeft.y, bottomRight.y),
+                    loc[0] + Math.max(topLeft.x, bottomRight.x),
+                    loc[1] + Math.max(topLeft.y, bottomRight.y));
         }
 
-        void nextCushion() {
+        void setBalls(List<PointF> found) {
 
-            cushion =
-                    (cushion + 1) % names.length;
+            balls.clear();
+            scanned = found != null;
+
+            if (found != null) {
+
+                int[] loc = new int[2];
+                getLocationOnScreen(loc);
+
+                for (PointF p : found) {
+                    balls.add(new PointF(p.x - loc[0], p.y - loc[1]));
+                }
+            }
 
             invalidate();
+        }
+
+        private void resetBank() {
+
+            cushion = -1;
+            balls.clear();
+            scanned = false;
         }
 
         void clear() {
 
             points.clear();
+            resetBank();
 
             dragged = null;
 
@@ -1456,19 +1601,7 @@ public class OverlayService extends Service {
             );
 
             points.clear();
-        }
-
-        void setTable(android.graphics.Rect r) {
-
-            int[] loc = new int[2];
-            getLocationOnScreen(loc);
-
-            topLeft.set(r.left - loc[0], r.top - loc[1]);
-            bottomRight.set(r.right - loc[0], r.bottom - loc[1]);
-
-            points.clear();
-            saveTable();
-            invalidate();
+            resetBank();
         }
 
         private void saveTable() {
@@ -1546,6 +1679,20 @@ public class OverlayService extends Service {
                         dragged = bottomRight;
                     }
 
+                    // لمسة على الحافة أو قربها تختارها وتفحص الطريق
+                    if (dragged == null && points.size() == 2 && !direct) {
+
+                        int side = edgeAt(x, y);
+
+                        if (side >= 0 &&
+                                getContext() instanceof OverlayService) {
+
+                            cushion = side;
+                            scanned = false;
+                            ((OverlayService) getContext()).scanBalls();
+                        }
+                    }
+
                     // إنشاء دائرة جديدة مباشرة داخل الطاولة
                     if (dragged == null &&
                             points.size() < 2 &&
@@ -1593,8 +1740,41 @@ public class OverlayService extends Service {
             return true;
         }
 
-        // أقرب حفرة من الحفر الست، محسوبة من المستطيل
-        private PointF findPocket(float x, float y) {
+        // رقم الحافة القريبة من اللمسة، أو -1
+        private int edgeAt(float x, float y) {
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            float reach = 24 * unit;
+
+            if (x < left - reach || x > right + reach ||
+                    y < top - reach || y > bottom + reach) {
+                return -1;
+            }
+
+            float[] distance = {
+                    Math.abs(y - top),
+                    Math.abs(y - bottom),
+                    Math.abs(x - left),
+                    Math.abs(x - right)
+            };
+
+            int best = 0;
+
+            for (int i = 1; i < 4; i++) {
+                if (distance[i] < distance[best]) {
+                    best = i;
+                }
+            }
+
+            return distance[best] <= reach ? best : -1;
+        }
+
+        // مواضع الحفر الست
+        private float[][] pockets() {
 
             float left = Math.min(topLeft.x, bottomRight.x);
             float right = Math.max(topLeft.x, bottomRight.x);
@@ -1606,7 +1786,7 @@ public class OverlayService extends Service {
             float m = w * 0.028f;
             float middle = (left + right) / 2;
 
-            float[][] pockets = {
+            return new float[][]{
                     {left - c, top - c},
                     {middle, top - m},
                     {right + c, top - c},
@@ -1614,301 +1794,86 @@ public class OverlayService extends Service {
                     {middle, bottom + m},
                     {right + c, bottom + c}
             };
+        }
+
+        // المسافة من نقطة إلى قطعة مستقيمة
+        private static float distanceToSegment(
+                float px, float py, PointF a, PointF b) {
+
+            float dx = b.x - a.x;
+            float dy = b.y - a.y;
+            float length = dx * dx + dy * dy;
+
+            float t = length == 0 ? 0 :
+                    ((px - a.x) * dx + (py - a.y) * dy) / length;
+
+            t = Math.max(0f, Math.min(1f, t));
+
+            return (float) Math.hypot(px - a.x - t * dx, py - a.y - t * dy);
+        }
+
+        // هل تسقط الكرة في حفرة غير المقصودة أثناء هذا الخط؟
+        private boolean fallsInPocket(PointF a, PointF b, PointF target) {
+
+            float reach = Math.abs(bottomRight.x - topLeft.x) * 0.035f;
+
+            for (float[] p : pockets()) {
+
+                boolean isTarget = target != null &&
+                        Math.hypot(p[0] - target.x, p[1] - target.y) < reach;
+
+                if (!isTarget &&
+                        distanceToSegment(p[0], p[1], a, b) < reach) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // أقرب كرة تعترض الخط، غير الكرة المستهدفة
+        private PointF blocker(PointF a, PointF b, PointF target) {
+
+            float diameter = Math.abs(bottomRight.x - topLeft.x) * 0.029f;
 
             PointF best = null;
-            double bestDistance = w * 0.11f;
+            double bestDistance = Double.MAX_VALUE;
 
-            for (float[] p : pockets) {
-                double d = Math.hypot(p[0] - x, p[1] - y);
-                if (d < bestDistance) {
-                    bestDistance = d;
-                    best = new PointF(p[0], p[1]);
+            for (PointF p : balls) {
+
+                // تجاهل الكرة المستهدفة نفسها
+                if (Math.hypot(p.x - target.x, p.y - target.y) < diameter * 0.8f) {
+                    continue;
+                }
+
+                if (distanceToSegment(p.x, p.y, a, b) < diameter) {
+
+                    double d = Math.hypot(p.x - a.x, p.y - a.y);
+
+                    if (d < bestDistance) {
+                        bestDistance = d;
+                        best = p;
+                    }
                 }
             }
 
             return best;
         }
 
-        // التقاط صورة لحظة الضغط ثم وضع الدائرة على أقرب كرة
-        private void requestBall(float x, float y) {
-
-            if (!(getContext() instanceof OverlayService)) {
-                return;
-            }
-
-            OverlayService service = (OverlayService) getContext();
-
-            service.captureFrame(() -> {
-
-                int[] loc = new int[2];
-                getLocationOnScreen(loc);
-
-                PointF found = service.detectCenter(
-                        loc[0] + x,
-                        loc[1] + y,
-                        Math.abs(bottomRight.x - topLeft.x)
-                );
-
-                if (found == null) {
-
-                    Toast.makeText(
-                            service,
-                            "لا توجد كرة هنا",
-                            Toast.LENGTH_SHORT
-                    ).show();
-
-                } else if (points.size() < 2) {
-
-                    points.add(new PointF(
-                            found.x - loc[0],
-                            found.y - loc[1]
-                    ));
-
-                    invalidate();
-                }
-            });
-        }
-
-        private void line(
-                Canvas c,
-                PointF a,
-                PointF b,
-                int color) {
-
-            paint.setStyle(
-                    Paint.Style.STROKE
-            );
-
-            paint.setStrokeWidth(2 * unit);
-            paint.setColor(color);
-
-            c.drawLine(
-                    a.x,
-                    a.y,
-                    b.x,
-                    b.y,
-                    paint
-            );
-        }
-
-        private void circle(
-                Canvas c,
-                PointF p,
-                float radius,
-                int color) {
-
-            paint.setStyle(
-                    Paint.Style.STROKE
-            );
-
-            paint.setStrokeWidth(unit);
-            paint.setColor(color);
-
-            c.drawCircle(
-                    p.x,
-                    p.y,
-                    radius * unit,
-                    paint
-            );
+        private void message(Canvas c, String text, PointF at) {
 
             paint.setStyle(Paint.Style.FILL);
-            c.drawCircle(p.x, p.y, unit, paint);
-        }
+            paint.setColor(Color.RED);
+            paint.setTextSize(16 * unit);
+            paint.setTextAlign(Paint.Align.CENTER);
 
-        private PointF bouncePoint(
-                PointF ball,
-                PointF pocket) {
-
-            float left =
-                    Math.min(
-                            topLeft.x,
-                            bottomRight.x
-                    );
-
-            float right =
-                    Math.max(
-                            topLeft.x,
-                            bottomRight.x
-                    );
-
-            float top =
-                    Math.min(
-                            topLeft.y,
-                            bottomRight.y
-                    );
-
-            float bottom =
-                    Math.max(
-                            topLeft.y,
-                            bottomRight.y
-                    );
-
-            boolean horizontal = cushion < 2;
-
-            float wall =
-                    cushion == 0 ? top :
-                    cushion == 1 ? bottom :
-                    cushion == 2 ? left :
-                    right;
-
-            float a =
-                    horizontal ? ball.y : ball.x;
-
-            float b =
-                    horizontal ? pocket.y : pocket.x;
-
-            float mirrored = 2 * wall - b;
-
-            if (Math.abs(mirrored - a) < 1f) {
-                return null;
-            }
-
-            float t =
-                    (wall - a) / (mirrored - a);
-
-            if (t < 0f || t > 1f) {
-                return null;
-            }
-
-            if (horizontal) {
-
-                float x =
-                        ball.x +
-                                t * (pocket.x - ball.x);
-
-                return x < left || x > right
-                        ? null
-                        : new PointF(x, wall);
-            }
-
-            float y =
-                    ball.y +
-                            t * (pocket.y - ball.y);
-
-            return y < top || y > bottom
-                    ? null
-                    : new PointF(wall, y);
-        }
-
-        @Override
-        protected void onDraw(Canvas c) {
-
-            super.onDraw(c);
-
-            if (editing) {
-
-                paint.setStyle(
-                        Paint.Style.STROKE
-                );
-
-                paint.setStrokeWidth(unit);
-                paint.setColor(Color.WHITE);
-
-                c.drawRect(
-                        topLeft.x,
-                        topLeft.y,
-                        bottomRight.x,
-                        bottomRight.y,
-                        paint
-                );
-
-                circle(
-                        c,
-                        topLeft,
-                        12,
-                        Color.WHITE
-                );
-
-                circle(
-                        c,
-                        bottomRight,
-                        12,
-                        Color.WHITE
-                );
-            }
-
-            if (points.size() > 0) {
-
-                circle(
-                        c,
-                        points.get(0),
-                        7,
-                        Color.CYAN
-                );
-            }
-
-            if (points.size() < 2) {
-                return;
-            }
-
-            PointF ball = points.get(0);
-            PointF pocket = points.get(1);
-
-            circle(
-                    c,
-                    pocket,
-                    9,
-                    Color.YELLOW
-            );
-
-            if (cushion == 4) {
-
-                line(
-                        c,
-                        ball,
-                        pocket,
-                        Color.CYAN
-                );
-
-                return;
-            }
-
-            PointF hit =
-                    bouncePoint(
-                            ball,
-                            pocket
-                    );
-
-            if (hit == null) {
-
-                paint.setStyle(
-                        Paint.Style.FILL
-                );
-
-                paint.setColor(Color.RED);
-
-                paint.setTextSize(14 * unit);
-
-                c.drawText(
-                        "لا يوجد ارتداد من هذه الحافة",
-                        pocket.x,
-                        pocket.y - 24 * unit,
-                        paint
-                );
-
-                return;
-            }
-
-            line(
-                    c,
-                    ball,
-                    hit,
-                    Color.CYAN
-            );
-
-            line(
-                    c,
-                    hit,
-                    pocket,
-                    Color.GREEN
-            );
-
-            circle(
-                    c,
-                    hit,
-                    6,
-                    Color.RED
+            c.drawText(
+                    text,
+                    (topLeft.x + bottomRight.x) / 2,
+                    (topLeft.y + bottomRight.y) / 2,
+                    paint
             );
         }
-    }
-                    }
+
+        // أقرب حفرة من الحفر الست، محسوبة من المستطيل
+        private PointF findPocket(fl
