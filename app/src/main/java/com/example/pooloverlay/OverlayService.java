@@ -1365,7 +1365,10 @@ public class OverlayService extends Service {
 
         float px = position.x + velocity.x;
         float py = position.y + velocity.y;
-        float reach = ballRadius * 6 * (1 + Math.min(missed, 3));
+        // إذا أضعنا الكرة نبحث عنها في كل الطاولة
+        float reach = missed >= 2
+                ? trackArea.right - trackArea.left
+                : ballRadius * 6 * (1 + missed);
 
         int left = Math.max(0, (int) Math.max(trackArea.left, px - reach));
         int right = Math.min(w - 1, (int) Math.min(trackArea.right, px + reach));
@@ -1397,6 +1400,12 @@ public class OverlayService extends Service {
 
         if (best == null) {
             missed++;
+
+            // لا ننهي القياس بمجرد ضياع الكرة للحظة
+            if (ballMoved && missed < 90) {
+                lastMoveTime = SystemClock.uptimeMillis();
+            }
+
             return;
         }
 
