@@ -66,10 +66,17 @@ public class OverlayService extends Service {
     private long trackStartTime;
     private float ballRadius;
     private int[] ballColor;
+    // البيضاء بلونها، والملونة بصبغتها (لا تتأثر بالظل)، والسوداء بعتمتها
+    private static final int WHITE_BALL = 0;
+    private static final int COLOR_BALL = 1;
+    private static final int DARK_BALL = 2;
+    private int ballKind;
+    private final float[] ballHsv = new float[3];
     private final PointF start = new PointF();
     private final PointF position = new PointF();
     private final PointF velocity = new PointF();
     private int missed;
+    private boolean potted;
     private RectF trackArea;
     private final List<PointF> trail = new ArrayList<>();
     private final List<Long> trailTimes = new ArrayList<>();
@@ -1139,6 +1146,7 @@ public class OverlayService extends Service {
         ballColor = null;
         ballMoved = false;
         missed = 0;
+        potted = false;
         start.set(ball.x, ball.y);
         position.set(ball.x, ball.y);
         velocity.set(0, 0);
@@ -1206,8 +1214,10 @@ public class OverlayService extends Service {
             Toast.makeText(this, "سجلت " + trail.size() + " موضعا للكرة",
                     Toast.LENGTH_LONG).show();
         } else {
-            Toast.makeText(this, "لم أر الكرة تتحرك",
-                    Toast.LENGTH_SHORT).show();
+            // يظهر المستطيل دائما، حتى عند الفشل
+            table.setReport(java.util.Arrays.asList(
+                    "لم أر الكرة تتحرك",
+                    "ضع الدائرة على مركز الكرة ثم أعد القياس"));
         }
     }
 
@@ -1222,11 +1232,151 @@ public class OverlayService extends Service {
         out[2] = buffer.get(i + 2) & 255;
     }
 
-    private boolean isBallColor(int[] px) {
+    // صبغة (0-360) وتشبع (0-1) وسطوع (0-255)
+    private static void toHsv(int[] px, float[] out) {
+        int max = Math.max(px[0], Math.max(px[1], px[2]));
+        int min = Math.min(px[0], Math.min(px[1], px[2]));
+        float delta = max - min;
+        float hue = 0;
+        if (delta > 0) {
+            if (max == px[0]) {
+                hue = 60 * ((px[1] - px[2]) / delta);
+            } else if (max == px[1]) {
+                hue = 60 * ((px[2] - px[0]) / delta + 2);
+            } else {
+                hue = 60 * ((px[0] - px[1]) / delta + 4);
+            }
+        }
+        out[0] = hue < 0 ? hue + 360 : hue;
+        out[1] = max == 0 ? 0 : delta / max;
+        out[2] = max;
+    }
 
-        return Math.abs(px[0] - ballColor[0]) +
-                Math.abs(px[1] - ballColor[1]) +
-                Math.abs(px[2] - ballColor[2]) < 90;
+    // القرص الأبيض الذي يحمل الرقم
+    private static boolean isWhitish(float[] hsv) {
+        return hsv[1] < 0.22f && hsv[2] > 165;
+    }
+
+    private boolean isBallColor(int[] px) {
+        if (ballKind == WHITE_BALL) {
+            return Math.abs(px[0] - ballColor[0]) +
+                    Math.abs(px[1] - ballColor[1]) +
+                    Math.abs(px[2] - ballColor[2]) < 90;
+        }
+
+        float[] hsv = new float[3];
+        toHsv(px, hsv);
+
+        if (ballKind == DARK_BALL) {
+            return hsv[2] < 105 && (hsv[1] < 0.5f || hsv[2] < 60);
+        }
+
+        float difference = Math.abs(hsv[0] - ballHsv[0]);
+        difference = Math.min(difference, 360 - difference);
+
+        return difference < 13 && hsv[1] > 0.3f && hsv[2] > 55 &&
+                Math.abs(hsv[1] - ballHsv[1]) < 0.35f;
+    }
+
+    // نوع الكرة ولونها الأساسي من كل وجهها، دون القرص الأبيض
+    private void learnBall(Image.Plane plane, int w, int h) {
+        List<float[]> colored = new ArrayList<>();
+        int r = Math.round(ballRadius * 0.85f);
+        int total = 0;
+        int dark = 0;
+        int[] px = new int[3];
+
+        for (int dy = -r; dy <= r; dy += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                int x = Math.round(position.x) + dx;
+                int y = Math.round(position.y) + dy;
+
+                if (dx * dx + dy * dy > r * r ||
+                        x < 0 || y < 0 || x >= w || y >= h) {
+                    continue;
+                }
+
+                total++;
+                readPixel(plane, x, y, px);
+                float[] hsv = new float[3];
+                toHsv(px, hsv);
+
+                if (hsv[2] < 90) {
+                    dark++;
+                } else if (hsv[1] > 0.4f) {
+                    colored.add(hsv);
+                }
+            }
+        }
+
+        ballKind = WHITE_BALL;
+
+        if (total == 0) {
+            return;
+        }
+
+        if (dark > total * 0.4f) {
+            ballKind = DARK_BALL;
+        } else if (colored.size() > total * 0.22f) {
+            ballKind = COLOR_BALL;
+
+            // الوسيط حول أول عينة حتى لا تنقسم الصبغة الحمراء بين 0 و360
+            float base = colored.get(colored.size() / 2)[0];
+
+            for (int k = 0; k < 3; k++) {
+                float[] values = new float[colored.size()];
+
+                for (int i = 0; i < values.length; i++) {
+                    float v = colored.get(i)[k];
+
+                    if (k == 0) {
+                        v = ((v - base + 540) % 360) - 180;
+                    }
+
+                    values[i] = v;
+                }
+
+                java.util.Arrays.sort(values);
+                ballHsv[k] = values[values.length / 2];
+            }
+
+            ballHsv[0] = (ballHsv[0] + base + 360) % 360;
+        }
+    }
+
+    // مركز الكرة الملونة: لونها مع القرص الأبيض، حتى لا ينزاح المركز
+    private void centerOnBall(Image.Plane plane, int w, int h, PointF center) {
+        int[] px = new int[3];
+        float[] hsv = new float[3];
+        int r = Math.round(ballRadius * 1.1f);
+        int found = 0;
+        float sumX = 0;
+        float sumY = 0;
+
+        for (int dy = -r; dy <= r; dy += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                int x = Math.round(center.x) + dx;
+                int y = Math.round(center.y) + dy;
+
+                if (dx * dx + dy * dy > r * r ||
+                        x < 0 || y < 0 || x >= w || y >= h) {
+                    continue;
+                }
+
+                readPixel(plane, x, y, px);
+                toHsv(px, hsv);
+
+                if (isWhitish(hsv) || isBallColor(px)) {
+                    found++;
+                    sumX += x;
+                    sumY += y;
+                }
+            }
+        }
+
+        if (found > 0) {
+            center.set(sumX / found, sumY / found);
+        }
     }
 
     // نسبة لون الكرة داخل دائرة، ومركز تلك البكسلات
@@ -1318,6 +1468,12 @@ public class OverlayService extends Service {
 
         if (ballColor == null) {
             ballColor = sampleColor(plane, w, h);
+            learnBall(plane, w, h);
+            return;
+        }
+
+        // دخلت الحفرة: لا نتبع ما يظهر بعدها
+        if (potted) {
             return;
         }
 
@@ -1349,15 +1505,34 @@ public class OverlayService extends Service {
                 readPixel(plane, x, y, color);
 
                 if (isBallColor(color) &&
-                        density(plane, w, h, x, y, null) > 0.35f) {
+                        density(plane, w, h, x, y, null) >
+                                (ballKind == WHITE_BALL ? 0.35f : 0.22f)) {
                     bestDistance = d;
                     best = new PointF(x, y);
                 }
             }
         }
 
+        // قرب حفرة، القفزة البعيدة ليست كرتنا (مثل عودة البيضاء)
+        if (best != null && ballMoved && nearPocket(position, 3.5f) &&
+                Math.hypot(best.x - position.x, best.y - position.y)
+                        > ballRadius * 7) {
+            best = null;
+        }
+
+        // فتحة الحفرة سوداء مثل الكرة 8
+        if (best != null && ballKind == DARK_BALL && ballMoved &&
+                nearPocket(best, 1.6f)) {
+            best = null;
+        }
+
         if (best == null) {
             missed++;
+
+            if (ballMoved && missed >= 12 && nearPocket(position, 3.5f)) {
+                potted = true;
+                return;
+            }
 
             // لا ننهي القياس بمجرد ضياع الكرة للحظة
             if (ballMoved && missed < 90) {
@@ -1369,7 +1544,11 @@ public class OverlayService extends Service {
 
         // توسيط الموضع على الكرة
         for (int i = 0; i < 3; i++) {
-            density(plane, w, h, best.x, best.y, best);
+            if (ballKind == WHITE_BALL) {
+                density(plane, w, h, best.x, best.y, best);
+            } else {
+                centerOnBall(plane, w, h, best);
+            }
         }
 
         float stepX = best.x - position.x;
@@ -1392,6 +1571,22 @@ public class OverlayService extends Service {
             trail.add(new PointF(best.x, best.y));
             trailTimes.add(image.getTimestamp());
         }
+    }
+
+    private boolean nearPocket(PointF p, float radii) {
+        float middle = (trackArea.left + trackArea.right) / 2;
+        float[] xs = {trackArea.left, middle, trackArea.right};
+        float[] ys = {trackArea.top, trackArea.bottom};
+
+        for (float x : xs) {
+            for (float y : ys) {
+                if (Math.hypot(p.x - x, p.y - y) < ballRadius * radii) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     // تحليل الأثر: زوايا الارتداد والسرعة والتباطؤ
@@ -2105,6 +2300,28 @@ public class OverlayService extends Service {
 
         private PointF dragged;
 
+        // مستطيل الطاولة مقفل: نقرتان على دائرة الزاوية تفتحانه
+        private static final long DOUBLE_TAP_MS = 450;
+        private static final long IDLE_MS = 5000;
+        private boolean unlocked = false;
+        private boolean faded = false;
+        private PointF tappedCorner;
+        private long tappedAt;
+        private PointF pocketFromTap;
+
+        private final Runnable relock = () -> {
+            unlocked = false;
+            faded = true;
+            invalidate();
+        };
+
+        // يظهر المستطيل واضحا ثم يخفت بعد 5 ثوان دون لمس
+        private void wake() {
+            removeCallbacks(relock);
+            faded = false;
+            postDelayed(relock, IDLE_MS);
+        }
+
 
         private float offsetX;
         private float offsetY;
@@ -2205,6 +2422,7 @@ public class OverlayService extends Service {
 
             points.clear();
             resetBank();
+            wake();
         }
 
         private void saveTable() {
@@ -2254,6 +2472,36 @@ public class OverlayService extends Service {
                     moved = false;
                     dragged = null;
 
+                    PointF corner = near(topLeft, x, y) ? topLeft
+                            : near(bottomRight, x, y) ? bottomRight : null;
+
+                    if (corner != null) {
+                        long now = e.getEventTime();
+
+                        if (unlocked || (corner == tappedCorner &&
+                                now - tappedAt < DOUBLE_TAP_MS)) {
+                            unlocked = true;
+                            // النقرة الأولى قد تكون وضعت دائرة حفرة
+                            if (pocketFromTap != null) {
+                                points.remove(pocketFromTap);
+                                pocketFromTap = null;
+                            }
+                            dragged = corner;
+                            removeCallbacks(relock);
+                            faded = false;
+                            offsetX = corner.x - x;
+                            offsetY = corner.y - y;
+                            invalidate();
+                            return true;
+                        }
+
+                        tappedCorner = corner;
+                        tappedAt = now;
+                        wake();
+                    }
+
+                    pocketFromTap = null;
+
                     // تحريك دائرة موجودة
                     for (PointF p : points) {
                         if (near(p, x, y)) {
@@ -2270,20 +2518,13 @@ public class OverlayService extends Service {
                         if (pocket != null) {
                             dragged = pocket;
                             points.add(pocket);
+                            pocketFromTap = pocket;
                         }
                     }
 
-                    // تحريك زوايا الطاولة
-                    if (dragged == null && near(topLeft, x, y)) {
-                        dragged = topLeft;
-                    }
-
-                    if (dragged == null && near(bottomRight, x, y)) {
-                        dragged = bottomRight;
-                    }
-
                     // لمسة على الحافة أو قربها تختارها وتفحص الطريق
-                    if (dragged == null && points.size() == 2 && !direct) {
+                    if (dragged == null && corner == null &&
+                            points.size() == 2 && !direct) {
 
                         int side = edgeAt(x, y);
 
@@ -2300,7 +2541,7 @@ public class OverlayService extends Service {
                     }
 
                     // إنشاء دائرة جديدة مباشرة داخل الطاولة
-                    if (dragged == null &&
+                    if (dragged == null && corner == null &&
                             points.size() < 2 &&
                             x >= Math.min(topLeft.x, bottomRight.x) &&
                             x <= Math.max(topLeft.x, bottomRight.x) &&
@@ -2336,6 +2577,7 @@ public class OverlayService extends Service {
 
                     if (dragged == topLeft || dragged == bottomRight) {
                         saveTable();
+                        wake();
                     }
 
                     dragged = null;
@@ -2868,13 +3110,13 @@ public class OverlayService extends Service {
 
             if (editing) {
 
-                paint.setStyle(
-                        Paint.Style.STROKE
-                );
+                int color = unlocked ? Color.YELLOW
+                        : faded ? Color.argb(70, 255, 255, 255)
+                        : Color.WHITE;
 
+                paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(unit);
-                paint.setColor(Color.WHITE);
-
+                paint.setColor(color);
                 c.drawRect(
                         topLeft.x,
                         topLeft.y,
@@ -2883,19 +3125,8 @@ public class OverlayService extends Service {
                         paint
                 );
 
-                circle(
-                        c,
-                        topLeft,
-                        12,
-                        Color.WHITE
-                );
-
-                circle(
-                        c,
-                        bottomRight,
-                        12,
-                        Color.WHITE
-                );
+                circle(c, topLeft, unlocked ? 16 : 12, color);
+                circle(c, bottomRight, unlocked ? 16 : 12, color);
             }
 
             if (points.size() > 0) {
