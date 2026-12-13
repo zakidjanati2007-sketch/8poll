@@ -2560,28 +2560,23 @@ public class OverlayService extends Service {
         static float pullFor(List<PointF> path, float width) {
 
             float total = 0;
-            float lastBounce = 0;
 
             for (int i = 1; i < path.size(); i++) {
 
                 total += (float) Math.hypot(
                         path.get(i).x - path.get(i - 1).x,
                         path.get(i).y - path.get(i - 1).y);
-
-                if (i == path.size() - 2) {
-                    lastBounce = total;
-                }
             }
 
-            // يجب أن تصل، وأن تبقى سريعة عند آخر ارتداد لتتبع الخط
-            float needed = Math.max(
-                    total * 1.05f, lastBounce / 0.6f) / width;
-
-            boolean bank = path.size() > 2;
-            float minimum = bank ? 3f : 2f;
+            float needed = total * 1.05f / width;
 
             if (needed > PULLS[PULLS.length - 1][1]) {
                 return -1;
+            }
+
+            // الارتداد: القوة القصوى فقط، لأن الكرة الضعيفة تخرج بزاوية أوسع
+            if (path.size() > 2) {
+                return PULLS[PULLS.length - 1][0];
             }
 
             for (int i = 1; i < PULLS.length; i++) {
@@ -2594,7 +2589,7 @@ public class OverlayService extends Service {
                     float pull = PULLS[i - 1][0] +
                             share * (PULLS[i][0] - PULLS[i - 1][0]);
 
-                    return Math.max(minimum, pull);
+                    return Math.max(2f, pull);
                 }
             }
 
