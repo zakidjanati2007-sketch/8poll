@@ -2899,6 +2899,11 @@ public class OverlayService extends Service {
                             dragged != pocketFromTap) {
                         direct = true;
                         cushions.clear();
+                        scanned = false;
+
+                        if (getContext() instanceof OverlayService) {
+                            ((OverlayService) getContext()).scanBalls();
+                        }
                     }
 
                     if (dragged == topLeft || dragged == bottomRight) {
@@ -2998,39 +3003,6 @@ public class OverlayService extends Service {
             return pocket;
         }
 
-        // هل يعبر الخط الأخير الحافة بعيدا عن فتحة الحفرة؟
-        private boolean crossesCushion(PointF from, PointF to) {
-
-            float opening = Math.abs(bottomRight.x - topLeft.x) * 0.055f;
-
-            for (int side = 0; side < 4; side++) {
-
-                boolean horizontal = side < 2;
-                float wall = wallAt(side);
-                float a = horizontal ? from.y : from.x;
-                float b = horizontal ? to.y : to.x;
-                boolean lowSide = side == 0 || side == 2;
-
-                if (lowSide ? b >= wall : b <= wall) {
-                    continue;
-                }
-
-                if (Math.abs(b - a) < 1f) {
-                    return true;
-                }
-
-                float t = Math.max(0f, Math.min(1f, (wall - a) / (b - a)));
-                float x = from.x + t * (to.x - from.x);
-                float y = from.y + t * (to.y - from.y);
-
-                if (Math.hypot(to.x - x, to.y - y) > opening) {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         // مواضع الحفر الست
         private float[][] pockets() {
 
@@ -3092,7 +3064,7 @@ public class OverlayService extends Service {
         // أقرب كرة تعترض الخط، غير الكرة المستهدفة
         private PointF blocker(PointF a, PointF b, PointF target) {
 
-            float diameter = Math.abs(bottomRight.x - topLeft.x) * 0.029f;
+            float diameter = ballDiameter();
 
             PointF best = null;
             double bestDistance = Double.MAX_VALUE;
@@ -3459,7 +3431,8 @@ public class OverlayService extends Service {
 
         // الكرة ثم نقاط الارتداد ثم الحفرة، أو null إذا لم يمكن
         private List<PointF> bankPath(
-                PointF ball, PointF pocket, float firstFactor) {
+                PointF ball, PointF pocket, List<Integer> cushions,
+                float firstFactor) {
 
             int n = cushions.size();
             PointF[] images = new PointF[n];
@@ -3514,6 +3487,270 @@ public class OverlayService extends Service {
 
             path.add(pocket);
             return path;
+        }
+
+        private float tableWidth() {
+            return Math.abs(bottomRight.x - topLeft.x);
+        }
+
+        private float ballDiameter() {
+            return tableWidth() * 0.032f;
+        }
+
+        private int pocketIndex(PointF pocket) {
+
+            float[][] all = pockets();
+
+            for (int i = 0; i < all.length; i++) {
+                if (Math.hypot(all[i][0] - pocket.x,
+                        all[i][1] - pocket.y) <= tableWidth() * 0.02f) {
+                    return i;
+                }
+            }
+
+            return -1;
+        }
+
+        // طرفا فتحة الحفرة (نهايتا الحافتين)
+        private PointF[] jaws(int i) {
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            float w = right - left;
+            float corner = w * 0.034f;
+            float half = w * 0.031f;
+            float out = w * 0.007f;
+            float y = i < 3 ? top - out : bottom + out;
+
+            if (i == 1 || i == 4) {
+                float middle = (left + right) / 2;
+                return new PointF[]{
+                        new PointF(middle - half, y),
+                        new PointF(middle + half, y)};
+            }
+
+            boolean onLeft = i == 0 || i == 3;
+
+            return new PointF[]{
+                    new PointF(onLeft ? left + corner : right - corner, y),
+                    new PointF(onLeft ? left - out : right + out,
+                            i < 3 ? top + corner : bottom - corner)};
+        }
+
+        private static float side(PointF a, PointF b, PointF p) {
+            return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+        }
+
+        // هل تدخل الكرة الفتحة دون لمس طرفيها؟
+        private boolean entersCleanly(PointF from, PointF aim, int index) {
+
+            float w = tableWidth();
+            float length = (float) Math.hypot(aim.x - from.x, aim.y - from.y);
+
+            if (length < 1f) {
+                return false;
+            }
+
+            PointF end = new PointF(
+                    aim.x + (aim.x - from.x) / length * w * 0.03f,
+                    aim.y + (aim.y - from.y) / length * w * 0.03f);
+            PointF[] jaw = jaws(index);
+            float radius = ballDiameter() / 2;
+
+            return distanceToSegment(jaw[0].x, jaw[0].y, from, end) >= radius &&
+                    distanceToSegment(jaw[1].x, jaw[1].y, from, end) >= radius &&
+                    side(from, end, jaw[0]) * side(from, end, jaw[1]) < 0 &&
+                    side(jaw[0], jaw[1], from) * side(jaw[0], jaw[1], end) < 0;
+        }
+
+        // نقطة ارتداد تقع في فتحة حفرة ليست ارتدادا
+        private boolean onPocketGap(PointF hit, int cushion) {
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            float reach = tableWidth() * 0.034f + ballDiameter() / 2;
+
+            if (cushion < 2) {
+                return hit.x < left + reach || hit.x > right - reach ||
+                        Math.abs(hit.x - (left + right) / 2) < reach;
+            }
+
+            return hit.y < top + reach || hit.y > bottom - reach;
+        }
+
+        // هل تستطيع البيضاء ضرب الكرة في هذا الاتجاه؟
+        private boolean cueCanPlay(List<PointF> path) {
+
+            PointF ball = path.get(0);
+            float d = ballDiameter();
+
+            if (cue == null || Math.hypot(
+                    cue.x - ball.x, cue.y - ball.y) < d * 0.8f) {
+                return true;
+            }
+
+            if (cutAngle(cue, path, tableWidth()) > 75) {
+                return false;
+            }
+
+            PointF next = path.get(1);
+            float length = (float) Math.hypot(
+                    next.x - ball.x, next.y - ball.y);
+            PointF ghost = new PointF(
+                    ball.x - (next.x - ball.x) / length * d,
+                    ball.y - (next.y - ball.y) / length * d);
+
+            for (PointF p : balls) {
+
+                if (Math.hypot(p.x - cue.x, p.y - cue.y) < d * 0.8f ||
+                        Math.hypot(p.x - ball.x, p.y - ball.y) < d * 1.2f ||
+                        Math.hypot(p.x - ghost.x, p.y - ghost.y) < d * 1.2f) {
+                    continue;
+                }
+
+                if (distanceToSegment(p.x, p.y, cue, ghost) < d) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private boolean isClear(
+                List<PointF> path, List<Integer> sides,
+                PointF pocket, int index) {
+
+            for (int i = 0; i + 1 < path.size(); i++) {
+
+                PointF from = path.get(i);
+                PointF to = path.get(i + 1);
+                boolean last = i + 2 == path.size();
+
+                if (blocker(from, to, path.get(0)) != null ||
+                        fallsInPocket(from, to, last ? pocket : null)) {
+                    return false;
+                }
+
+                if (last) {
+                    if (index >= 0 && !entersCleanly(from, to, index)) {
+                        return false;
+                    }
+                } else if (onPocketGap(to, sides.get(i))) {
+                    return false;
+                }
+            }
+
+            return cueCanPlay(path);
+        }
+
+        // يبدأ من وسط الفتحة ثم يزيح الهدف قليلا إلى الجانبين
+        private List<PointF> solve(
+                PointF ball, PointF pocket, List<Integer> sides) {
+
+            PointF mouth = mouthOf(pocket);
+            int index = pocketIndex(pocket);
+            float ux = 0;
+            float uy = 0;
+
+            if (index >= 0) {
+                PointF[] jaw = jaws(index);
+                float length = (float) Math.hypot(
+                        jaw[1].x - jaw[0].x, jaw[1].y - jaw[0].y);
+                ux = (jaw[1].x - jaw[0].x) / length;
+                uy = (jaw[1].y - jaw[0].y) / length;
+            }
+
+            float step = tableWidth() * 0.002f;
+
+            for (int k = 0; k <= (index >= 0 ? 24 : 0); k++) {
+
+                // 0، +1، -1، +2، -2 ...
+                float shift = (k % 2 == 1 ? (k + 1) / 2 : -k / 2) * step;
+                PointF aim = new PointF(
+                        mouth.x + ux * shift, mouth.y + uy * shift);
+                List<PointF> path = bankPath(ball, aim, sides, 1f);
+
+                if (path != null && isClear(path, sides, pocket, index)) {
+                    return path;
+                }
+            }
+
+            return null;
+        }
+
+        private static float lengthOf(List<PointF> path) {
+
+            float total = 0;
+
+            for (int i = 1; i < path.size(); i++) {
+                total += (float) Math.hypot(
+                        path.get(i).x - path.get(i - 1).x,
+                        path.get(i).y - path.get(i - 1).y);
+            }
+
+            return total;
+        }
+
+        // بديل خال: المستقيم أولا، ثم أقصر حافة، ثم أقصر حافتين
+        private List<PointF> alternative(PointF ball, PointF pocket) {
+
+            List<Integer> sides = new ArrayList<>();
+            List<PointF> best = solve(ball, pocket, sides);
+
+            if (best != null) {
+                return best;
+            }
+
+            for (int a = 0; a < 4; a++) {
+                sides.clear();
+                sides.add(a);
+                best = shorter(best, solve(ball, pocket, sides));
+            }
+
+            if (best != null) {
+                return best;
+            }
+
+            for (int a = 0; a < 4; a++) {
+                for (int b = 0; b < 4; b++) {
+                    if (a == b) {
+                        continue;
+                    }
+                    sides.clear();
+                    sides.add(a);
+                    sides.add(b);
+                    best = shorter(best, solve(ball, pocket, sides));
+                }
+            }
+
+            return best;
+        }
+
+        private static List<PointF> shorter(
+                List<PointF> a, List<PointF> b) {
+
+            if (a == null) {
+                return b;
+            }
+
+            return b != null && lengthOf(b) < lengthOf(a) ? b : a;
+        }
+
+        // ممر بعرض الكرة وفي وسطه الخط
+        private void lane(Canvas c, PointF a, PointF b, int color) {
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(ballDiameter());
+            paint.setColor(Color.argb(65, Color.red(color),
+                    Color.green(color), Color.blue(color)));
+            c.drawLine(a.x, a.y, b.x, b.y, paint);
+            line(c, a, b, color);
         }
 
         @Override
@@ -3584,14 +3821,7 @@ public class OverlayService extends Service {
                     Color.YELLOW
             );
 
-            // مباشر: بدون ارتداد وبدون أي فحص
-            if (direct) {
-                line(c, ball, mouthOf(pocket), Color.CYAN);
-                advice(c, java.util.Arrays.asList(ball, mouthOf(pocket)));
-                return;
-            }
-
-            if (cushions.isEmpty()) {
+            if (!direct && cushions.isEmpty()) {
                 message(c, "اضغط على حافة، أو الحفرة ثانية للمباشر", pocket);
                 return;
             }
@@ -3601,7 +3831,21 @@ public class OverlayService extends Service {
                 return;
             }
 
-            List<PointF> path = bankPath(ball, mouthOf(pocket), 1f);
+            List<Integer> chosen = direct
+                    ? new ArrayList<Integer>() : cushions;
+            List<PointF> path = solve(ball, pocket, chosen);
+            boolean other = false;
+
+            if (path == null) {
+                path = alternative(ball, pocket);
+                other = path != null;
+            }
+
+            boolean possible = path != null;
+
+            if (!possible) {
+                path = bankPath(ball, mouthOf(pocket), chosen, 1f);
+            }
 
             if (path == null) {
                 message(c, "غير ممكن", pocket);
@@ -3612,30 +3856,36 @@ public class OverlayService extends Service {
 
                 PointF from = path.get(i);
                 PointF to = path.get(i + 1);
-                boolean last = i + 2 == path.size();
 
-                PointF obstacle = blocker(from, to, ball);
-
-                boolean blocked = obstacle != null ||
-                        (last && crossesCushion(from, to)) ||
-                        fallsInPocket(from, to, last ? pocket : null);
-
-                line(c, from, to,
-                        blocked ? Color.RED :
+                lane(c, from, to,
+                        !possible ? Color.RED :
                         i == 0 ? Color.CYAN :
                         i == 1 ? Color.GREEN : Color.MAGENTA);
 
-                if (obstacle != null) {
-                    circle(c, obstacle, 9, Color.RED);
+                if (!possible) {
+                    PointF obstacle = blocker(from, to, ball);
+
+                    if (obstacle != null) {
+                        circle(c, obstacle, 9, Color.RED);
+                    }
                 }
 
-                if (!last) {
+                if (i + 2 < path.size()) {
                     circle(c, to, 6, Color.RED);
                 }
             }
 
-            // الخط الأحمر يبقى تحذيرًا، والشدة تظهر دائمًا
             advice(c, path);
+
+            if (other) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.YELLOW);
+                paint.setTextSize(13 * unit);
+                c.drawText("مسار بديل",
+                        (topLeft.x + bottomRight.x) / 2,
+                        Math.min(topLeft.y, bottomRight.y) + 58 * unit,
+                        paint);
+            }
         }
     }
                     }
