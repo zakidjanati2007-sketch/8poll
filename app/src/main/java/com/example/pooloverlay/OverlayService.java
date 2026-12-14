@@ -71,6 +71,8 @@ public class OverlayService extends Service {
     private static final int COLOR_BALL = 1;
     private static final int DARK_BALL = 2;
     private int ballKind;
+    // موضع البيضاء من آخر فحص (إحداثيات الشاشة)، أو null
+    private PointF foundCue;
     private final float[] ballHsv = new float[3];
     private final PointF start = new PointF();
     private final PointF position = new PointF();
@@ -966,7 +968,7 @@ public class OverlayService extends Service {
         table.setVisibility(View.VISIBLE);
         bar.setVisibility(View.VISIBLE);
         closeBtn.setVisibility(View.VISIBLE);
-        table.setBalls(found);
+        table.setBalls(found, found == null ? null : foundCue);
 
         if (found == null) {
             Toast.makeText(
@@ -1031,7 +1033,8 @@ public class OverlayService extends Service {
 
             double[] felt = feltColor(region);
             List<PointF> result = new ArrayList<>();
-
+            foundCue = null;
+            float whitest = 0.55f;
             for (int i = 0; i < circles.cols(); i++) {
 
                 double[] c = circles.get(0, i);
@@ -1045,9 +1048,18 @@ public class OverlayService extends Service {
                     continue;
                 }
 
-                result.add(new PointF(
+                PointF found = new PointF(
                         (float) (c[0] + left) / scaleX,
-                        (float) (c[1] + top) / scaleY));
+                        (float) (c[1] + top) / scaleY);
+                result.add(found);
+
+                // البيضاء: أكثر الكرات بياضا
+                float white = whiteShare(region, c);
+
+                if (white > whitest) {
+                    whitest = white;
+                    foundCue = found;
+                }
             }
 
             return result;
@@ -1068,6 +1080,37 @@ public class OverlayService extends Service {
             circles.release();
             frame.recycle();
         }
+    }
+
+    // نسبة البياض داخل الدائرة
+    private static float whiteShare(Mat region, double[] circle) {
+        int r = (int) (circle[2] * 0.75);
+        int white = 0;
+        int total = 0;
+
+        for (int dy = -r; dy <= r; dy += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                int x = (int) circle[0] + dx;
+                int y = (int) circle[1] + dy;
+
+                if (dx * dx + dy * dy > r * r ||
+                        x < 0 || y < 0 ||
+                        x >= region.cols() || y >= region.rows()) {
+                    continue;
+                }
+
+                double[] px = region.get(y, x);
+                double max = Math.max(px[0], Math.max(px[1], px[2]));
+                double min = Math.min(px[0], Math.min(px[1], px[2]));
+                total++;
+
+                if (max > 150 && max - min < 0.3 * max) {
+                    white++;
+                }
+            }
+        }
+
+        return total == 0 ? 0 : (float) white / total;
     }
 
     // لون القماش: وسيط عينات من كل أنحاء الطاولة
@@ -2357,7 +2400,15 @@ public class OverlayService extends Service {
                     loc[1] + Math.max(topLeft.y, bottomRight.y));
         }
 
-        void setBalls(List<PointF> found) {
+        private PointF cue;
+
+        void setBalls(List<PointF> found, PointF foundCue) {
+            cue = null;
+            if (foundCue != null) {
+                int[] at = new int[2];
+                getLocationOnScreen(at);
+                cue = new PointF(foundCue.x - at[0], foundCue.y - at[1]);
+            }
 
             balls.clear();
             scanned = found != null;
@@ -2380,6 +2431,7 @@ public class OverlayService extends Service {
             cushions.clear();
             balls.clear();
             scanned = false;
+            cue = null;
         }
 
         void clear() {
@@ -2778,6 +2830,13 @@ public class OverlayService extends Service {
                     continue;
                 }
 
+                // ما خلف الكرة المستهدفة لا يعترضها (البيضاء ودائرة تصويب اللعبة)
+                if (a == target &&
+                        (p.x - a.x) * (b.x - a.x) +
+                                (p.y - a.y) * (b.y - a.y) <= 0) {
+                    continue;
+                }
+
                 if (distanceToSegment(p.x, p.y, a, b) < diameter) {
 
                     double d = Math.hypot(p.x - a.x, p.y - a.y);
@@ -2816,11 +2875,6 @@ public class OverlayService extends Service {
                 return -1;
             }
 
-            // الارتداد: القوة القصوى فقط، لأن الكرة الضعيفة تخرج بزاوية أوسع
-            if (path.size() > 2) {
-                return PULLS[PULLS.length - 1][0];
-            }
-
             for (int i = 1; i < PULLS.length; i++) {
 
                 if (needed <= PULLS[i][1]) {
@@ -2838,10 +2892,92 @@ public class OverlayService extends Service {
             return -1;
         }
 
+        // زاوية ميل البيضاء على الكرة المستهدفة بالدرجات
+        static float cutAngle(
+                PointF cue, List<PointF> path, float width) {
+
+            PointF ball = path.get(0);
+            PointF next = path.get(1);
+            float diameter = width * 0.0344f;
+
+            // الدائرة على البيضاء نفسها: لا ميل
+            if (cue == null || Math.hypot(
+                    cue.x - ball.x, cue.y - ball.y) < diameter * 0.8f) {
+                return 0;
+            }
+
+            float length = (float) Math.hypot(
+                    next.x - ball.x, next.y - ball.y);
+            float ux = (next.x - ball.x) / length;
+            float uy = (next.y - ball.y) / length;
+
+            // موضع البيضاء لحظة الاصطدام
+            float dx = ball.x - diameter * ux - cue.x;
+            float dy = ball.y - diameter * uy - cue.y;
+            float away = (float) Math.hypot(dx, dy);
+
+            if (away < 1f) {
+                return 0;
+            }
+
+            double cos = (dx * ux + dy * uy) / away;
+
+            return (float) Math.toDegrees(
+                    Math.acos(Math.max(-1, Math.min(1, cos))));
+        }
+
+        // قاعدة السحب للارتداد الواحد والارتدادين، أو -1 إذا لا توجد
+        static float bankPull(
+                List<PointF> path, float width, float cut) {
+
+            float total = 0;
+            float last = 0;
+            float first = 0;
+
+            for (int i = 1; i < path.size(); i++) {
+                last = (float) Math.hypot(
+                        path.get(i).x - path.get(i - 1).x,
+                        path.get(i).y - path.get(i - 1).y) / width;
+                total += last;
+
+                if (i == 1) {
+                    first = last;
+                }
+            }
+
+            int bounces = path.size() - 2;
+
+            if (cut > 52) {
+                return -1;
+            }
+
+            // الميل يقلل قوة الكرة المستهدفة
+            float share = (float) Math.cos(Math.toRadians(cut));
+
+            if (total * 1.05f > PULLS[PULLS.length - 1][1] * share) {
+                return -1;
+            }
+
+            if (cut > 25) {
+                return bounces == 1 && last < 0.8f ? 5f : -1;
+            }
+
+            if (bounces == 1 && last < 0.8f && first <= 0.73f &&
+                    total * 1.05f <= PULLS[3][1] * share) {
+                return 4.5f;
+            }
+
+            return 5f;
+        }
+
         private void advice(Canvas c, List<PointF> path) {
 
-            float pull = pullFor(
-                    path, Math.abs(bottomRight.x - topLeft.x));
+            float width = Math.abs(bottomRight.x - topLeft.x);
+            boolean bank = path.size() > 2;
+            float cut = bank ? cutAngle(cue, path, width) : 0;
+            float pull = bank
+                    ? bankPull(path, width, cut)
+                    : pullFor(path, width);
 
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.YELLOW);
@@ -2856,6 +2992,17 @@ public class OverlayService extends Service {
                     Math.min(topLeft.y, bottomRight.y) + 22 * unit,
                     paint
             );
+
+            if (bank) {
+                paint.setTextSize(12 * unit);
+                c.drawText(
+                        cue == null ? "لم أجد البيضاء: الميل غير محسوب"
+                                : "الميل " + Math.round(cut) + "°",
+                        (topLeft.x + bottomRight.x) / 2,
+                        Math.min(topLeft.y, bottomRight.y) + 40 * unit,
+                        paint
+                );
+            }
         }
 
         private void drawReport(Canvas c) {
