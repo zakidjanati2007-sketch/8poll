@@ -37,7 +37,6 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams barParams;
     private WindowManager.LayoutParams bubbleParams;
 
-    private Button modeBtn;
 
     // المسطرة بجانب عمود الشدة
     private RulerView ruler;
@@ -325,6 +324,7 @@ public class OverlayService extends Service {
         bubbleParams.x = -dp(23);
 
         bubble = createBubble();
+        paintBubble();
 
         applyMode();
         showPanel();
@@ -938,6 +938,7 @@ public class OverlayService extends Service {
         scanning = true;
         table.setVisibility(View.INVISIBLE);
         bar.setVisibility(View.INVISIBLE);
+        bubble.setVisibility(View.INVISIBLE);
 
         mainHandler.postDelayed(() -> {
 
@@ -956,6 +957,7 @@ public class OverlayService extends Service {
         scanning = false;
         table.setVisibility(View.VISIBLE);
         bar.setVisibility(View.VISIBLE);
+        bubble.setVisibility(View.VISIBLE);
         table.setBalls(found, found == null ? null : foundCue);
 
         if (found == null) {
@@ -1966,22 +1968,6 @@ public class OverlayService extends Service {
 
         addDragHandle(layout);
 
-        modeBtn = addButton(
-                layout,
-                "",
-                Color.rgb(46, 125, 50),
-                v -> {
-
-                    if (tracking) {
-                        stopTracking();
-                        return;
-                    }
-
-                    editing = !editing;
-                    applyMode();
-                }
-        );
-
         addButton(
                 layout,
                 "قياس",
@@ -2044,8 +2030,6 @@ public class OverlayService extends Service {
 
             tableParams.alpha = 1f;
 
-            modeBtn.setText("لعب");
-            paintButton(modeBtn, Color.rgb(46, 125, 50), false);
 
         } else {
 
@@ -2055,8 +2039,6 @@ public class OverlayService extends Service {
 
             tableParams.alpha = 0.8f;
 
-            modeBtn.setText("تعديل");
-            paintButton(modeBtn, Color.rgb(230, 119, 0), false);
         }
 
         if (table.getParent() != null) {
@@ -2067,7 +2049,24 @@ public class OverlayService extends Service {
             );
         }
 
+        paintBubble();
         table.invalidate();
+    }
+
+    // أخضر: تعديل، برتقالي: لعب
+    private void paintBubble() {
+
+        if (bubble == null) {
+            return;
+        }
+
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(editing
+                ? Color.rgb(46, 125, 50)
+                : Color.rgb(230, 119, 0));
+        circle.setStroke(dp(2), Color.WHITE);
+        bubble.setBackground(circle);
     }
 
     private void showPanel() {
@@ -2306,9 +2305,7 @@ public class OverlayService extends Service {
 
         stopTracking();
 
-        remove(table);
         remove(bar);
-        remove(ruler);
 
         if (bubble.getParent() == null) {
 
@@ -2396,6 +2393,12 @@ public class OverlayService extends Service {
                     private float downY;
 
                     private boolean moved;
+                    private boolean longPressed;
+
+                    private final Runnable longPress = () -> {
+                        longPressed = true;
+                        showPanel();
+                    };
 
                     @Override
                     public boolean onTouch(
@@ -2413,6 +2416,8 @@ public class OverlayService extends Service {
                                 downY = e.getRawY();
 
                                 moved = false;
+                                longPressed = false;
+                                mainHandler.postDelayed(longPress, 500);
 
                                 return true;
 
@@ -2426,9 +2431,10 @@ public class OverlayService extends Service {
 
                                 if (Math.hypot(dx, dy) > slop) {
                                     moved = true;
+                                    mainHandler.removeCallbacks(longPress);
                                 }
 
-                                if (moved) {
+                                if (moved && !longPressed) {
 
                                     bubbleParams.x =
                                             startX + (int) dx;
@@ -2444,10 +2450,26 @@ public class OverlayService extends Service {
 
                                 return true;
 
+                            case MotionEvent.ACTION_CANCEL:
+
+                                mainHandler.removeCallbacks(longPress);
+                                return true;
+
                             case MotionEvent.ACTION_UP:
 
+                                mainHandler.removeCallbacks(longPress);
+
+                                if (longPressed) {
+                                    return true;
+                                }
+
                                 if (!moved) {
-                                    showPanel();
+                                    if (tracking) {
+                                        stopTracking();
+                                    } else {
+                                        editing = !editing;
+                                        applyMode();
+                                    }
                                 } else {
                                     bubbleOnLeft =
                                             bubbleParams.x + v.getWidth() / 2 <
@@ -2797,6 +2819,26 @@ public class OverlayService extends Service {
                         }
                     }
 
+                    // حفرة أخرى: يمحى المسار السابق
+                    if (dragged == null && points.size() == 2) {
+
+                        PointF pocket = findPocket(x, y);
+                        float reach = Math.abs(
+                                bottomRight.x - topLeft.x) * 0.05f;
+
+                        if (pocket != null && Math.hypot(
+                                pocket.x - x, pocket.y - y) < reach) {
+                            points.set(1, pocket);
+                            dragged = pocket;
+                            pocketFromTap = pocket;
+                            trail.clear();
+                            report.clear();
+                            direct = false;
+                            cushions.clear();
+                            scanned = false;
+                        }
+                    }
+
                     // لمسة على الحافة أو قربها تختارها وتفحص الطريق
                     if (dragged == null && corner == null &&
                             points.size() == 2) {
@@ -2818,7 +2860,7 @@ public class OverlayService extends Service {
 
                     // إنشاء دائرة جديدة مباشرة داخل الطاولة
                     if (dragged == null && corner == null &&
-                            points.size() < 2 &&
+                            (points.size() < 2 || edgeAt(x, y) < 0) &&
                             x >= Math.min(topLeft.x, bottomRight.x) &&
                             x <= Math.max(topLeft.x, bottomRight.x) &&
                             y >= Math.min(topLeft.y, bottomRight.y) &&
@@ -3320,17 +3362,23 @@ public class OverlayService extends Service {
 
                 if (found == null) {
 
+                    if (!points.isEmpty()) {
+                        return;
+                    }
+
                     Toast.makeText(
                             service,
                             "لا توجد كرة هنا",
                             Toast.LENGTH_SHORT
                     ).show();
 
-                } else if (points.size() < 2) {
+                } else {
 
-                    if (points.isEmpty()) {
-                        resetBank();
-                    }
+                    // المكان على كرة أخرى: مسار جديد
+                    points.clear();
+                    trail.clear();
+                    report.clear();
+                    resetBank();
 
                     points.add(new PointF(
                             found.x - loc[0],
