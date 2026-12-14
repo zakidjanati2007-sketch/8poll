@@ -32,8 +32,6 @@ public class OverlayService extends Service {
     private TableView table;
     private LinearLayout bar;
     private TextView bubble;
-    private Button closeBtn;
-    private WindowManager.LayoutParams closeParams;
 
     private WindowManager.LayoutParams tableParams;
     private WindowManager.LayoutParams barParams;
@@ -306,19 +304,6 @@ public class OverlayService extends Service {
                 Gravity.LEFT | Gravity.CENTER_VERTICAL;
 
         bar = createBar();
-
-        closeParams = newParams(
-                WindowManager.LayoutParams.WRAP_CONTENT
-        );
-        closeParams.width = dp(60);
-        closeParams.height = dp(34);
-        closeParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        closeParams.y = dp(4);
-
-        closeBtn = new Button(this);
-        closeBtn.setText("إغلاق");
-        styleButton(closeBtn, Color.rgb(198, 40, 40));
-        closeBtn.setOnClickListener(v -> stopSelf());
 
         bubbleParams = newParams(
                 WindowManager.LayoutParams.WRAP_CONTENT
@@ -953,7 +938,6 @@ public class OverlayService extends Service {
         scanning = true;
         table.setVisibility(View.INVISIBLE);
         bar.setVisibility(View.INVISIBLE);
-        closeBtn.setVisibility(View.INVISIBLE);
 
         mainHandler.postDelayed(() -> {
 
@@ -972,7 +956,6 @@ public class OverlayService extends Service {
         scanning = false;
         table.setVisibility(View.VISIBLE);
         bar.setVisibility(View.VISIBLE);
-        closeBtn.setVisibility(View.VISIBLE);
         table.setBalls(found, found == null ? null : foundCue);
 
         if (found == null) {
@@ -1916,6 +1899,9 @@ public class OverlayService extends Service {
             private int startY;
             private float downX;
             private float downY;
+            private boolean dragged;
+            private int taps;
+            private long tappedAt;
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
@@ -1926,8 +1912,29 @@ public class OverlayService extends Service {
                     startY = barParams.y;
                     downX = e.getRawX();
                     downY = e.getRawY();
+                    dragged = false;
+
+                } else if (e.getAction() == MotionEvent.ACTION_UP) {
+
+                    // أربع ضغطات متتالية تغلق التطبيق
+                    if (dragged) {
+                        taps = 0;
+                    } else {
+                        taps = e.getEventTime() - tappedAt < 600
+                                ? taps + 1 : 1;
+                        tappedAt = e.getEventTime();
+
+                        if (taps == 4) {
+                            stopSelf();
+                        }
+                    }
 
                 } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+
+                    if (Math.hypot(e.getRawX() - downX,
+                            e.getRawY() - downY) > dp(8)) {
+                        dragged = true;
+                    }
 
                     barParams.x = startX + (int) (e.getRawX() - downX);
                     barParams.y = startY + (int) (e.getRawY() - downY);
@@ -1972,18 +1979,6 @@ public class OverlayService extends Service {
 
                     editing = !editing;
                     applyMode();
-                }
-        );
-
-        addButton(
-                layout,
-                "مباشر",
-                Color.rgb(2, 119, 189),
-                v -> {
-
-                    table.direct = !table.direct;
-                    paintButton((Button) v, Color.rgb(2, 119, 189), table.direct);
-                    table.invalidate();
                 }
         );
 
@@ -2092,14 +2087,6 @@ public class OverlayService extends Service {
             wm.addView(
                     bar,
                     barParams
-            );
-        }
-
-        if (closeBtn.getParent() == null) {
-
-            wm.addView(
-                    closeBtn,
-                    closeParams
             );
         }
 
@@ -2321,7 +2308,6 @@ public class OverlayService extends Service {
 
         remove(table);
         remove(bar);
-        remove(closeBtn);
         remove(ruler);
 
         if (bubble.getParent() == null) {
@@ -2500,7 +2486,6 @@ public class OverlayService extends Service {
 
         remove(table);
         remove(bar);
-        remove(closeBtn);
         remove(bubble);
         remove(ruler);
 
@@ -2663,6 +2648,7 @@ public class OverlayService extends Service {
 
         private void resetBank() {
 
+            direct = false;
             cushions.clear();
             balls.clear();
             scanned = false;
@@ -2765,7 +2751,9 @@ public class OverlayService extends Service {
                     if (corner != null) {
                         long now = e.getEventTime();
 
-                        if (unlocked || (corner == tappedCorner &&
+                        // مع وجود دائرة، الضغط مرتين يعني "مباشر"
+                        if (unlocked || (points.isEmpty() &&
+                                corner == tappedCorner &&
                                 now - tappedAt < DOUBLE_TAP_MS)) {
                             unlocked = true;
                             // النقرة الأولى قد تكون وضعت دائرة حفرة
@@ -2811,13 +2799,14 @@ public class OverlayService extends Service {
 
                     // لمسة على الحافة أو قربها تختارها وتفحص الطريق
                     if (dragged == null && corner == null &&
-                            points.size() == 2 && !direct) {
+                            points.size() == 2) {
 
                         int side = edgeAt(x, y);
 
                         if (side >= 0 &&
                                 getContext() instanceof OverlayService) {
 
+                            direct = false;
                             toggleCushion(side);
                             scanned = false;
 
@@ -2861,6 +2850,14 @@ public class OverlayService extends Service {
 
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
+
+                    // ضغطة ثانية على نفس الحفرة: مباشر
+                    if (e.getAction() == MotionEvent.ACTION_UP && !moved &&
+                            points.size() == 2 && dragged == points.get(1) &&
+                            dragged != pocketFromTap) {
+                        direct = true;
+                        cushions.clear();
+                    }
 
                     if (dragged == topLeft || dragged == bottomRight) {
                         saveTable();
@@ -3547,7 +3544,7 @@ public class OverlayService extends Service {
             }
 
             if (cushions.isEmpty()) {
-                message(c, "اضغط على حافة للارتداد", pocket);
+                message(c, "اضغط على حافة، أو الحفرة ثانية للمباشر", pocket);
                 return;
             }
 
