@@ -1999,6 +1999,27 @@ public class OverlayService extends Service {
                 }
         );
 
+        Button tableBtn = addButton(
+                layout,
+                "الطاولة",
+                Color.rgb(121, 85, 72),
+                v -> {
+
+                    table.showTable = !table.showTable;
+                    paintButton((Button) v, Color.rgb(121, 85, 72),
+                            table.showTable);
+
+                    // السحب يحتاج وضع التعديل
+                    if (table.showTable && !editing) {
+                        editing = true;
+                        applyMode();
+                    }
+
+                    table.invalidate();
+                }
+        );
+        paintButton(tableBtn, Color.rgb(121, 85, 72), table.showTable);
+
         addButton(
                 layout,
                 "مسح",
@@ -2585,28 +2606,17 @@ public class OverlayService extends Service {
 
         private PointF dragged;
 
-        // مستطيل الطاولة مقفل: نقرتان على دائرة الزاوية تفتحانه
-        private static final long DOUBLE_TAP_MS = 450;
-        private static final long IDLE_MS = 5000;
-        private boolean unlocked = false;
-        private boolean faded = false;
-        private PointF tappedCorner;
-        private long tappedAt;
+        // المستطيل يظهر ويسحب فقط عند تفعيل زر "الطاولة"
+        boolean showTable;
+
         private PointF pocketFromTap;
 
-        private final Runnable relock = () -> {
-            unlocked = false;
-            faded = true;
-            invalidate();
-        };
-
-        // يظهر المستطيل واضحا ثم يخفت بعد 5 ثوان دون لمس
-        private void wake() {
-            removeCallbacks(relock);
-            faded = false;
-            postDelayed(relock, IDLE_MS);
-        }
-
+        // ضغطتان على الكرة أو الخط تمحوان المسار
+        private static final long DOUBLE_TAP_MS = 450;
+        private final List<PointF> drawn = new ArrayList<>();
+        private long hitAt;
+        private float hitX;
+        private float hitY;
 
         private float offsetX;
         private float offsetY;
@@ -2628,6 +2638,11 @@ public class OverlayService extends Service {
             unit = context.getResources()
                     .getDisplayMetrics()
                     .density;
+
+            // أول تشغيل: لا يوجد مستطيل محفوظ فنظهره
+            SharedPreferences prefs = context
+                    .getSharedPreferences("table", Context.MODE_PRIVATE);
+            showTable = !prefs.contains("land_l");
         }
 
         RectF screenRect() {
@@ -2682,6 +2697,7 @@ public class OverlayService extends Service {
             points.clear();
             trail.clear();
             report.clear();
+            drawn.clear();
             resetBank();
 
             dragged = null;
@@ -2717,7 +2733,6 @@ public class OverlayService extends Service {
 
             points.clear();
             resetBank();
-            wake();
         }
 
         private void saveTable() {
@@ -2767,37 +2782,41 @@ public class OverlayService extends Service {
                     moved = false;
                     dragged = null;
 
-                    PointF corner = near(topLeft, x, y) ? topLeft
+                    PointF corner = !showTable ? null
+                            : near(topLeft, x, y) ? topLeft
                             : near(bottomRight, x, y) ? bottomRight : null;
 
-                    if (corner != null) {
-                        long now = e.getEventTime();
+                    pocketFromTap = null;
 
-                        // مع وجود دائرة، الضغط مرتين يعني "مباشر"
-                        if (unlocked || (points.isEmpty() &&
-                                corner == tappedCorner &&
-                                now - tappedAt < DOUBLE_TAP_MS)) {
-                            unlocked = true;
-                            // النقرة الأولى قد تكون وضعت دائرة حفرة
-                            if (pocketFromTap != null) {
-                                points.remove(pocketFromTap);
-                                pocketFromTap = null;
-                            }
-                            dragged = corner;
-                            removeCallbacks(relock);
-                            faded = false;
-                            offsetX = corner.x - x;
-                            offsetY = corner.y - y;
-                            invalidate();
+                    if (corner != null) {
+                        dragged = corner;
+                        offsetX = corner.x - x;
+                        offsetY = corner.y - y;
+                        invalidate();
+                        return true;
+                    }
+
+                    // ضغطتان على الكرة أو خط المسار: حذف
+                    boolean onPath = onBallOrLine(x, y);
+
+                    if (onPath) {
+
+                        if (e.getEventTime() - hitAt < DOUBLE_TAP_MS &&
+                                Math.hypot(x - hitX, y - hitY) < 30 * unit) {
+                            hitAt = 0;
+                            clear();
                             return true;
                         }
 
-                        tappedCorner = corner;
-                        tappedAt = now;
-                        wake();
-                    }
+                        hitAt = e.getEventTime();
+                        hitX = x;
+                        hitY = y;
 
-                    pocketFromTap = null;
+                        // لمسة على الخط لا تختار حافة ولا كرة
+                        if (points.isEmpty() || !near(points.get(0), x, y)) {
+                            return true;
+                        }
+                    }
 
                     // تحريك دائرة موجودة
                     for (PointF p : points) {
@@ -2908,7 +2927,6 @@ public class OverlayService extends Service {
 
                     if (dragged == topLeft || dragged == bottomRight) {
                         saveTable();
-                        wake();
                     }
 
                     dragged = null;
@@ -3684,62 +3702,31 @@ public class OverlayService extends Service {
             return null;
         }
 
-        private static float lengthOf(List<PointF> path) {
+        // هل اللمسة على دائرة الكرة أو على خط المسار (بعيدا عن الحفر)؟
+        private boolean onBallOrLine(float x, float y) {
 
-            float total = 0;
-
-            for (int i = 1; i < path.size(); i++) {
-                total += (float) Math.hypot(
-                        path.get(i).x - path.get(i - 1).x,
-                        path.get(i).y - path.get(i - 1).y);
+            if (points.isEmpty()) {
+                return false;
             }
 
-            return total;
-        }
-
-        // بديل خال: المستقيم أولا، ثم أقصر حافة، ثم أقصر حافتين
-        private List<PointF> alternative(PointF ball, PointF pocket) {
-
-            List<Integer> sides = new ArrayList<>();
-            List<PointF> best = solve(ball, pocket, sides);
-
-            if (best != null) {
-                return best;
+            if (near(points.get(0), x, y)) {
+                return true;
             }
 
-            for (int a = 0; a < 4; a++) {
-                sides.clear();
-                sides.add(a);
-                best = shorter(best, solve(ball, pocket, sides));
+            if (findPocket(x, y) != null) {
+                return false;
             }
 
-            if (best != null) {
-                return best;
-            }
+            float reach = Math.max(ballDiameter() / 2, 14 * unit);
 
-            for (int a = 0; a < 4; a++) {
-                for (int b = 0; b < 4; b++) {
-                    if (a == b) {
-                        continue;
-                    }
-                    sides.clear();
-                    sides.add(a);
-                    sides.add(b);
-                    best = shorter(best, solve(ball, pocket, sides));
+            for (int i = 1; i < drawn.size(); i++) {
+                if (distanceToSegment(x, y,
+                        drawn.get(i - 1), drawn.get(i)) <= reach) {
+                    return true;
                 }
             }
 
-            return best;
-        }
-
-        private static List<PointF> shorter(
-                List<PointF> a, List<PointF> b) {
-
-            if (a == null) {
-                return b;
-            }
-
-            return b != null && lengthOf(b) < lengthOf(a) ? b : a;
+            return false;
         }
 
         // ممر بعرض الكرة وفي وسطه الخط
@@ -3776,15 +3763,11 @@ public class OverlayService extends Service {
                 drawReport(c);
             }
 
-            if (editing) {
-
-                int color = unlocked ? Color.YELLOW
-                        : faded ? Color.argb(70, 255, 255, 255)
-                        : Color.WHITE;
+            if (editing && showTable) {
 
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(unit);
-                paint.setColor(color);
+                paint.setColor(Color.YELLOW);
                 c.drawRect(
                         topLeft.x,
                         topLeft.y,
@@ -3793,9 +3776,11 @@ public class OverlayService extends Service {
                         paint
                 );
 
-                circle(c, topLeft, unlocked ? 16 : 12, color);
-                circle(c, bottomRight, unlocked ? 16 : 12, color);
+                circle(c, topLeft, 16, Color.YELLOW);
+                circle(c, bottomRight, 16, Color.YELLOW);
             }
+
+            drawn.clear();
 
             if (points.size() > 0) {
 
@@ -3834,12 +3819,6 @@ public class OverlayService extends Service {
             List<Integer> chosen = direct
                     ? new ArrayList<Integer>() : cushions;
             List<PointF> path = solve(ball, pocket, chosen);
-            boolean other = false;
-
-            if (path == null) {
-                path = alternative(ball, pocket);
-                other = path != null;
-            }
 
             boolean possible = path != null;
 
@@ -3856,6 +3835,12 @@ public class OverlayService extends Service {
 
                 PointF from = path.get(i);
                 PointF to = path.get(i + 1);
+
+                if (i == 0) {
+                    drawn.add(from);
+                }
+
+                drawn.add(to);
 
                 lane(c, from, to,
                         !possible ? Color.RED :
@@ -3877,15 +3862,6 @@ public class OverlayService extends Service {
 
             advice(c, path);
 
-            if (other) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(Color.YELLOW);
-                paint.setTextSize(13 * unit);
-                c.drawText("مسار بديل",
-                        (topLeft.x + bottomRight.x) / 2,
-                        Math.min(topLeft.y, bottomRight.y) + 58 * unit,
-                        paint);
-            }
         }
     }
                     }
