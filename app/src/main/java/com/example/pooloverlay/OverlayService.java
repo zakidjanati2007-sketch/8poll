@@ -2979,15 +2979,19 @@ public class OverlayService extends Service {
                     ? bankPull(path, width, cut)
                     : pullFor(path, width);
 
+            // خارج القاعدة: نعرض أقصى شدة بدل "لا توجد"
+            if (pull < 0) {
+                pull = PULLS[PULLS.length - 1][0];
+            }
+
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.YELLOW);
             paint.setTextSize(16 * unit);
             paint.setTextAlign(Paint.Align.CENTER);
 
             c.drawText(
-                    pull < 0 ? "لا توجد"
-                            : "اسحب إلى " + String.format(
-                                    java.util.Locale.US, "%.1f", pull),
+                    "اسحب إلى " + String.format(
+                            java.util.Locale.US, "%.1f", pull),
                     (topLeft.x + bottomRight.x) / 2,
                     Math.min(topLeft.y, bottomRight.y) + 22 * unit,
                     paint
@@ -3324,8 +3328,6 @@ public class OverlayService extends Service {
                 return;
             }
 
-            boolean possible = true;
-
             for (int i = 0; i + 1 < path.size(); i++) {
 
                 PointF from = path.get(i);
@@ -3350,15 +3352,10 @@ public class OverlayService extends Service {
                 if (!last) {
                     circle(c, to, 6, Color.RED);
                 }
-
-                possible &= !blocked;
             }
 
-            if (possible) {
-                advice(c, path);
-            } else {
-                message(c, "غير ممكن", pocket);
-            }
+            // الخط الأحمر يبقى تحذيرًا، والشدة تظهر دائمًا
+            advice(c, path);
         }
     }
                     }
