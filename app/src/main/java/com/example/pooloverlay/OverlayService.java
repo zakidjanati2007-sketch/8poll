@@ -40,6 +40,11 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams bubbleParams;
 
     private Button modeBtn;
+
+    // المسطرة بجانب عمود الشدة
+    private RulerView ruler;
+    private WindowManager.LayoutParams rulerParams;
+    private boolean rulerOn = false;
     private boolean editing = true;
 
     private MediaProjection projection;
@@ -1856,7 +1861,7 @@ public class OverlayService extends Service {
         b.setOnClickListener(action);
 
         LinearLayout.LayoutParams p =
-                new LinearLayout.LayoutParams(dp(60), dp(38));
+                new LinearLayout.LayoutParams(dp(60), dp(34));
 
         p.setMargins(dp(4), dp(3), dp(4), dp(3));
 
@@ -1998,6 +2003,23 @@ public class OverlayService extends Service {
 
         addButton(
                 layout,
+                "مسطرة",
+                Color.rgb(69, 90, 100),
+                v -> {
+
+                    rulerOn = !rulerOn;
+                    paintButton((Button) v, Color.rgb(69, 90, 100), rulerOn);
+
+                    if (rulerOn) {
+                        showRuler();
+                    } else {
+                        remove(ruler);
+                    }
+                }
+        );
+
+        addButton(
+                layout,
                 "مسح",
                 Color.rgb(97, 97, 97),
                 v -> {
@@ -2080,6 +2102,217 @@ public class OverlayService extends Service {
                     closeParams
             );
         }
+
+        if (rulerOn) {
+            showRuler();
+        }
+    }
+
+    private void showRuler() {
+
+        if (ruler == null) {
+
+            rulerParams = newParams(dp(34));
+            rulerParams.height =
+                    WindowManager.LayoutParams.MATCH_PARENT;
+            rulerParams.flags |=
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+
+            if (Build.VERSION.SDK_INT >= 28) {
+                rulerParams.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams
+                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+
+            ruler = new RulerView(this);
+        }
+
+        if (ruler.getParent() == null) {
+
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(m);
+            rulerParams.x = (int) (m.widthPixels *
+                    getSharedPreferences("ruler", Context.MODE_PRIVATE)
+                            .getFloat("x", 0.095f));
+
+            wm.addView(ruler, rulerParams);
+        }
+    }
+
+    // تدريجات الشدة من 0 (أعلى) إلى 5 (أقصى سحب)
+    class RulerView extends View {
+
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float unit;
+
+        // موضع 0 و5 كنسبة من ارتفاع الشاشة
+        private float top;
+        private float bottom;
+
+        private boolean unlocked;
+        private int part;
+        private float downX;
+        private float downY;
+        private int startX;
+        private float startTop;
+        private float startBottom;
+        private boolean dragged;
+        private long tappedAt;
+
+        private final Runnable lock = () -> {
+            unlocked = false;
+            invalidate();
+        };
+
+        RulerView(Context context) {
+
+            super(context);
+
+            unit = context.getResources().getDisplayMetrics().density;
+
+            SharedPreferences prefs = context
+                    .getSharedPreferences("ruler", Context.MODE_PRIVATE);
+            top = prefs.getFloat("top", 0.331f);
+            bottom = prefs.getFloat("bottom", 0.827f);
+
+            // أول مرة: مفتوحة للضبط
+            unlocked = !prefs.contains("top");
+        }
+
+        private void save() {
+
+            android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(m);
+
+            getSharedPreferences("ruler", Context.MODE_PRIVATE)
+                    .edit()
+                    .putFloat("top", top)
+                    .putFloat("bottom", bottom)
+                    .putFloat("x", (float) rulerParams.x / m.widthPixels)
+                    .apply();
+        }
+
+        private void relockLater() {
+            removeCallbacks(lock);
+            postDelayed(lock, 5000);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+
+            int action = e.getAction();
+
+            if (action == MotionEvent.ACTION_DOWN) {
+
+                downX = e.getRawX();
+                downY = e.getRawY();
+                startX = rulerParams.x;
+                startTop = top;
+                startBottom = bottom;
+                dragged = false;
+                removeCallbacks(lock);
+
+                float y = e.getY();
+                float toTop = Math.abs(y - top * getHeight());
+                float toBottom = Math.abs(y - bottom * getHeight());
+
+                // 1 الخط العلوي، 2 السفلي، 0 المسطرة كلها
+                part = Math.min(toTop, toBottom) > 22 * unit ? 0
+                        : toTop < toBottom ? 1 : 2;
+
+            } else if (action == MotionEvent.ACTION_MOVE) {
+
+                float dx = e.getRawX() - downX;
+                float dy = e.getRawY() - downY;
+
+                if (Math.hypot(dx, dy) > 8 * unit) {
+                    dragged = true;
+                }
+
+                if (unlocked && dragged && getHeight() > 0) {
+
+                    float move = dy / getHeight();
+                    float gap = 0.1f;
+
+                    if (part == 1) {
+                        top = Math.max(0,
+                                Math.min(bottom - gap, startTop + move));
+                    } else if (part == 2) {
+                        bottom = Math.min(1,
+                                Math.max(top + gap, startBottom + move));
+                    } else {
+                        move = Math.max(-startTop,
+                                Math.min(1 - startBottom, move));
+                        top = startTop + move;
+                        bottom = startBottom + move;
+                        rulerParams.x = startX + (int) dx;
+                        wm.updateViewLayout(this, rulerParams);
+                    }
+
+                    invalidate();
+                }
+
+            } else if (action == MotionEvent.ACTION_UP) {
+
+                if (unlocked) {
+                    if (dragged) {
+                        save();
+                    }
+                    relockLater();
+                } else if (!dragged) {
+
+                    // ضغطتان متتاليتان تفتحان الضبط
+                    if (e.getEventTime() - tappedAt < 450) {
+                        unlocked = true;
+                        relockLater();
+                        invalidate();
+                    }
+
+                    tappedAt = e.getEventTime();
+                }
+            }
+
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+
+            float w = getWidth();
+            float y0 = top * getHeight();
+            float y5 = bottom * getHeight();
+
+            paint.setStyle(Paint.Style.FILL);
+
+            if (unlocked) {
+                paint.setColor(Color.argb(90, 0, 0, 0));
+                c.drawRect(0, y0 - 14 * unit, w, y5 + 14 * unit, paint);
+            }
+
+            paint.setColor(unlocked ? Color.YELLOW : Color.WHITE);
+            paint.setStrokeWidth(unit);
+            c.drawLine(unit, y0, unit, y5, paint);
+
+            paint.setTextAlign(Paint.Align.LEFT);
+            paint.setTextSize(11 * unit);
+
+            // كل ربع درجة
+            for (int i = 0; i <= 20; i++) {
+
+                float y = y0 + (y5 - y0) * i / 20f;
+                boolean whole = i % 4 == 0;
+                float length = (whole ? 18 : i % 2 == 0 ? 12 : 7) * unit;
+
+                paint.setStrokeWidth((whole ? 2 : 1) * unit);
+                c.drawLine(0, y, length, y, paint);
+
+                if (whole) {
+                    c.drawText(String.valueOf(i / 4),
+                            length + 3 * unit, y + 4 * unit, paint);
+                }
+            }
+        }
     }
 
     private void showBubble() {
@@ -2089,6 +2322,7 @@ public class OverlayService extends Service {
         remove(table);
         remove(bar);
         remove(closeBtn);
+        remove(ruler);
 
         if (bubble.getParent() == null) {
 
@@ -2268,6 +2502,7 @@ public class OverlayService extends Service {
         remove(bar);
         remove(closeBtn);
         remove(bubble);
+        remove(ruler);
 
         super.onDestroy();
     }
