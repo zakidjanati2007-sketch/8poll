@@ -2147,23 +2147,22 @@ public class OverlayService extends Service {
         }
     }
 
-    // تدريجات الشدة من 0 (أعلى) إلى 5 (أقصى سحب)
+    // تدريجات الشدة: ست علامات رئيسية (0 إلى 5) تضبط كل واحدة على
+    // مستطيلها، وبينها خطوط رفيعة تُحسب تلقائيا بعد انتهاء التحرير
     class RulerView extends View {
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final float unit;
 
-        // موضع 0 و5 كنسبة من ارتفاع الشاشة
-        private float top;
-        private float bottom;
+        // مواضع العلامات الست كنسبة من ارتفاع الشاشة
+        private final float[] marks = new float[6];
+        private final float[] startMarks = new float[6];
 
         private boolean unlocked;
         private int part;
         private float downX;
         private float downY;
         private int startX;
-        private float startTop;
-        private float startBottom;
         private boolean dragged;
         private long tappedAt;
 
@@ -2180,11 +2179,24 @@ public class OverlayService extends Service {
 
             SharedPreferences prefs = context
                     .getSharedPreferences("ruler", Context.MODE_PRIVATE);
-            top = prefs.getFloat("top", 0.331f);
-            bottom = prefs.getFloat("bottom", 0.827f);
+
+            if (prefs.contains("m0")) {
+                for (int i = 0; i < 6; i++) {
+                    marks[i] = prefs.getFloat("m" + i, 0.331f
+                            + (0.827f - 0.331f) * i / 5f);
+                }
+            } else {
+                // القديمة (طرفان فقط) أو أول مرة: توزيع متساو
+                float top = prefs.getFloat("top", 0.331f);
+                float bottom = prefs.getFloat("bottom", 0.827f);
+
+                for (int i = 0; i < 6; i++) {
+                    marks[i] = top + (bottom - top) * i / 5f;
+                }
+            }
 
             // أول مرة: مفتوحة للضبط
-            unlocked = !prefs.contains("top");
+            unlocked = !prefs.contains("top") && !prefs.contains("m0");
         }
 
         private void save() {
@@ -2192,17 +2204,23 @@ public class OverlayService extends Service {
             android.util.DisplayMetrics m = new android.util.DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(m);
 
-            getSharedPreferences("ruler", Context.MODE_PRIVATE)
-                    .edit()
-                    .putFloat("top", top)
-                    .putFloat("bottom", bottom)
+            SharedPreferences.Editor edit = getSharedPreferences(
+                    "ruler", Context.MODE_PRIVATE).edit();
+
+            for (int i = 0; i < 6; i++) {
+                edit.putFloat("m" + i, marks[i]);
+            }
+
+            edit.putFloat("top", marks[0])
+                    .putFloat("bottom", marks[5])
                     .putFloat("x", (float) rulerParams.x / m.widthPixels)
                     .apply();
         }
 
+        // بعد 10 ثوان بلا لمس تنقفل وتتجمع الخطوط الرفيعة
         private void relockLater() {
             removeCallbacks(lock);
-            postDelayed(lock, 5000);
+            postDelayed(lock, 10000);
         }
 
         @Override
@@ -2215,18 +2233,24 @@ public class OverlayService extends Service {
                 downX = e.getRawX();
                 downY = e.getRawY();
                 startX = rulerParams.x;
-                startTop = top;
-                startBottom = bottom;
+                System.arraycopy(marks, 0, startMarks, 0, 6);
                 dragged = false;
                 removeCallbacks(lock);
 
+                // أقرب علامة رئيسية (1 إلى 6)، أو 0 لتحريك المسطرة كلها
                 float y = e.getY();
-                float toTop = Math.abs(y - top * getHeight());
-                float toBottom = Math.abs(y - bottom * getHeight());
+                int nearest = 0;
+                float best = Float.MAX_VALUE;
 
-                // 1 الخط العلوي، 2 السفلي، 0 المسطرة كلها
-                part = Math.min(toTop, toBottom) > 22 * unit ? 0
-                        : toTop < toBottom ? 1 : 2;
+                for (int i = 0; i < 6; i++) {
+                    float d = Math.abs(y - marks[i] * getHeight());
+                    if (d < best) {
+                        best = d;
+                        nearest = i + 1;
+                    }
+                }
+
+                part = best > 22 * unit ? 0 : nearest;
 
             } else if (action == MotionEvent.ACTION_MOVE) {
 
@@ -2240,19 +2264,25 @@ public class OverlayService extends Service {
                 if (unlocked && dragged && getHeight() > 0) {
 
                     float move = dy / getHeight();
-                    float gap = 0.1f;
+                    float gap = 0.01f;
 
-                    if (part == 1) {
-                        top = Math.max(0,
-                                Math.min(bottom - gap, startTop + move));
-                    } else if (part == 2) {
-                        bottom = Math.min(1,
-                                Math.max(top + gap, startBottom + move));
+                    if (part >= 1) {
+
+                        int k = part - 1;
+                        float low = k == 0 ? 0 : marks[k - 1] + gap;
+                        float high = k == 5 ? 1 : marks[k + 1] - gap;
+                        marks[k] = Math.max(low,
+                                Math.min(high, startMarks[k] + move));
+
                     } else {
-                        move = Math.max(-startTop,
-                                Math.min(1 - startBottom, move));
-                        top = startTop + move;
-                        bottom = startBottom + move;
+
+                        move = Math.max(-startMarks[0],
+                                Math.min(1 - startMarks[5], move));
+
+                        for (int i = 0; i < 6; i++) {
+                            marks[i] = startMarks[i] + move;
+                        }
+
                         rulerParams.x = startX + (int) dx;
                         wm.updateViewLayout(this, rulerParams);
                     }
@@ -2287,8 +2317,8 @@ public class OverlayService extends Service {
         protected void onDraw(Canvas c) {
 
             float w = getWidth();
-            float y0 = top * getHeight();
-            float y5 = bottom * getHeight();
+            float y0 = marks[0] * getHeight();
+            float y5 = marks[5] * getHeight();
 
             paint.setStyle(Paint.Style.FILL);
 
@@ -2304,19 +2334,31 @@ public class OverlayService extends Service {
             paint.setTextAlign(Paint.Align.LEFT);
             paint.setTextSize(11 * unit);
 
-            // كل ربع درجة
-            for (int i = 0; i <= 20; i++) {
+            for (int i = 0; i < 6; i++) {
 
-                float y = y0 + (y5 - y0) * i / 20f;
-                boolean whole = i % 4 == 0;
-                float length = (whole ? 18 : i % 2 == 0 ? 12 : 7) * unit;
+                float y = marks[i] * getHeight();
 
-                paint.setStrokeWidth((whole ? 2 : 1) * unit);
-                c.drawLine(0, y, length, y, paint);
+                // الخط الرئيسي (والرقم أثناء التحرير فقط)
+                paint.setStrokeWidth(2 * unit);
+                c.drawLine(0, y, 20 * unit, y, paint);
 
-                if (whole) {
-                    c.drawText(String.valueOf(i / 4),
-                            length + 3 * unit, y + 4 * unit, paint);
+                if (unlocked) {
+                    c.drawText(String.valueOf(i), 23 * unit,
+                            y + 4 * unit, paint);
+                }
+
+                // الخطوط الرفيعة بين كل علامتين، بعد القفل فقط
+                if (!unlocked && i < 5) {
+
+                    float next = marks[i + 1] * getHeight();
+
+                    for (int j = 1; j < 4; j++) {
+
+                        float yy = y + (next - y) * j / 4f;
+                        paint.setStrokeWidth(unit);
+                        c.drawLine(0, yy,
+                                (j == 2 ? 13 : 8) * unit, yy, paint);
+                    }
                 }
             }
         }
@@ -3234,11 +3276,37 @@ public class OverlayService extends Service {
             return 5f;
         }
 
+        // اتجاه خط البيضاء إلى الكرة المحددة، بالنسبة للحافة الطويلة
+        private void direction(Canvas c, PointF ball) {
+
+            float width = Math.abs(bottomRight.x - topLeft.x);
+            float diameter = width * 0.0344f;
+
+            if (!scanned || cue == null || Math.hypot(
+                    cue.x - ball.x, cue.y - ball.y) < diameter * 0.8f) {
+                return;
+            }
+
+            double angle = Math.toDegrees(Math.atan2(
+                    Math.abs(ball.y - cue.y), Math.abs(ball.x - cue.x)));
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.YELLOW);
+            paint.setTextSize(14 * unit);
+            paint.setTextAlign(Paint.Align.CENTER);
+            c.drawText(
+                    "اتجاه " + Math.round(angle) + "°",
+                    (topLeft.x + bottomRight.x) / 2,
+                    Math.min(topLeft.y, bottomRight.y) + 22 * unit,
+                    paint
+            );
+        }
+
         private void advice(Canvas c, List<PointF> path) {
 
             float width = Math.abs(bottomRight.x - topLeft.x);
             boolean bank = path.size() > 2;
-            float cut = bank ? cutAngle(cue, path, width) : 0;
+            float cut = cutAngle(cue, path, width);
             float pull = bank
                     ? bankPull(path, width, cut)
                     : pullFor(path, width);
@@ -3261,11 +3329,12 @@ public class OverlayService extends Service {
                     paint
             );
 
-            if (bank) {
+            {
                 paint.setTextSize(12 * unit);
                 c.drawText(
-                        cue == null ? "لم أجد البيضاء: الميل غير محسوب"
-                                : "الميل " + Math.round(cut) + "°",
+                        cue == null ? "لم أجد البيضاء: الزاوية غير محسوبة"
+                                : cut < 3 ? "قطع 0° (مستقيم)"
+                                : "قطع " + Math.round(cut) + "°",
                         (topLeft.x + bottomRight.x) / 2,
                         Math.min(topLeft.y, bottomRight.y) + 40 * unit,
                         paint
@@ -3790,6 +3859,10 @@ public class OverlayService extends Service {
                         7,
                         Color.CYAN
                 );
+            }
+
+            if (points.size() == 1) {
+                direction(c, points.get(0));
             }
 
             if (points.size() < 2) {
