@@ -75,6 +75,8 @@ public class OverlayService extends Service {
     private int ballKind;
     // موضع البيضاء من آخر فحص (إحداثيات الشاشة)، أو null
     private PointF foundCue;
+    // قطر الكرة مقيسا من الدوائر المكتشفة (بكسل الشاشة)، أو 0 إذا لم يُقس
+    private float foundDiameter = 0;
     private final float[] ballHsv = new float[3];
     private final PointF start = new PointF();
     private final PointF position = new PointF();
@@ -958,6 +960,7 @@ public class OverlayService extends Service {
         table.setVisibility(View.VISIBLE);
         bar.setVisibility(View.VISIBLE);
         bubble.setVisibility(View.VISIBLE);
+        table.measuredDiameter = found == null ? 0 : foundDiameter;
         table.setBalls(found, found == null ? null : foundCue);
 
         if (found == null) {
@@ -1023,7 +1026,9 @@ public class OverlayService extends Service {
 
             double[] felt = feltColor(region);
             List<PointF> result = new ArrayList<>();
+            List<Double> radii = new ArrayList<>();
             foundCue = null;
+            foundDiameter = 0;
             float whitest = 0.55f;
             for (int i = 0; i < circles.cols(); i++) {
 
@@ -1042,6 +1047,7 @@ public class OverlayService extends Service {
                         (float) (c[0] + left) / scaleX,
                         (float) (c[1] + top) / scaleY);
                 result.add(found);
+                radii.add(c[2]);
 
                 // البيضاء: أكثر الكرات بياضا
                 float white = whiteShare(region, c);
@@ -1049,6 +1055,19 @@ public class OverlayService extends Service {
                 if (white > whitest) {
                     whitest = white;
                     foundCue = found;
+                }
+            }
+
+            // قطر الكرة: وسيط أنصاف الأقطار المكتشفة (يتجاهل الخطأ العرضي)
+            if (radii.size() >= 3) {
+                java.util.Collections.sort(radii);
+                float diameter = (float) (2 * radii.get(radii.size() / 2)
+                        / scaleX);
+
+                // نقبله فقط إذا كان قريبا من الحجم المتوقع
+                if (diameter > area.width() * 0.026f &&
+                        diameter < area.width() * 0.038f) {
+                    foundDiameter = diameter;
                 }
             }
 
@@ -1740,6 +1759,60 @@ public class OverlayService extends Service {
 
         report.add(String.format(java.util.Locale.US,
                 "distance %.2f", distance(p) / width));
+
+        // سرعة الانطلاق والتباطؤ من أول مقطع قبل أي ارتداد:
+        // v² = v0² - 2·a·x  (خط مستقيم بالمربعات الصغرى)
+        int firstEnd = bounces.isEmpty()
+                ? p.size() - 1 : bounces.get(0) - 1;
+
+        if (firstEnd >= 8) {
+
+            double[] cum = new double[firstEnd + 1];
+
+            for (int i = 1; i <= firstEnd; i++) {
+                cum[i] = cum[i - 1] + Math.hypot(
+                        p.get(i).x - p.get(i - 1).x,
+                        p.get(i).y - p.get(i - 1).y) / width;
+            }
+
+            double sx = 0, sy = 0, sxx = 0, sxy = 0;
+            int n = 0;
+
+            for (int k = 0; k + 3 <= firstEnd; k++) {
+
+                double v = speed(p, times, k, k + 3) / width;
+                double x = (cum[k] + cum[k + 3]) / 2;
+
+                if (v <= 0) {
+                    continue;
+                }
+
+                sx += x;
+                sy += v * v;
+                sxx += x * x;
+                sxy += x * v * v;
+                n++;
+            }
+
+            double denominator = n * sxx - sx * sx;
+
+            if (n >= 6 && Math.abs(denominator) > 1e-9) {
+
+                double slope = (n * sxy - sx * sy) / denominator;
+                double intercept = (sy - slope * sx) / n;
+                double v0 = Math.sqrt(Math.max(intercept, 0));
+                double decel = -slope / 2;
+
+                if (decel > 0.001) {
+                    report.add(String.format(java.util.Locale.US,
+                            "v0 %.2f  decel %.3f  free %.2f",
+                            v0, decel, v0 * v0 / (2 * decel)));
+                } else {
+                    report.add(String.format(java.util.Locale.US,
+                            "v0 %.2f", v0));
+                }
+            }
+        }
 
         if (speeds > 0) {
             report.add(String.format(java.util.Locale.US,
@@ -3157,58 +3230,52 @@ public class OverlayService extends Service {
             return best;
         }
 
-        // قياساتك: موضع السحب، والمسافة المقطوعة (بعرض الطاولة الطويل)
-        private static final float[][] PULLS = {
-                {2f, 0.69f}, {3f, 1.24f}, {4f, 1.87f},
-                {4.5f, 2.23f}, {5f, 2.72f}
-        };
+        // ---- قاعدة الشدة (ثوابتها مقيسة من تجاربنا؛ الوحدة: أطوال الطاولة) ----
+        // المسافة التي تقطعها الكرة حتى تقف = CAPACITY × الشدة²
+        private static final float CAPACITY = 0.25f;
+        // نسبة السرعة المحفوظة بعد ارتداد عمودي على الحافة (طاقتها مربعها)
+        private static final float CUSHION_SPEED = 0.65f;
+        // هامش ليصل الكرة إلى الحفرة بقليل من السرعة
+        private static final float MARGIN = 1.10f;
+        private static final float MAX_PULL = 5f;
+        private static final float MIN_PULL = 0.5f;
 
-        // موضع السحب المناسب للمسار، أو -1 إذا لا توجد
-        static float pullFor(List<PointF> path, float width) {
+        // مركز البيضاء لحظة لمس الكرة المستهدفة، أو null
+        private static float[] ghost(PointF ball, PointF next, float diameter) {
 
-            float total = 0;
+            float length = (float) Math.hypot(
+                    next.x - ball.x, next.y - ball.y);
 
-            for (int i = 1; i < path.size(); i++) {
-
-                total += (float) Math.hypot(
-                        path.get(i).x - path.get(i - 1).x,
-                        path.get(i).y - path.get(i - 1).y);
+            if (length < 1f) {
+                return null;
             }
 
-            float needed = total * 1.05f / width;
-
-            if (needed > PULLS[PULLS.length - 1][1]) {
-                return -1;
-            }
-
-            for (int i = 1; i < PULLS.length; i++) {
-
-                if (needed <= PULLS[i][1]) {
-
-                    float share = (needed - PULLS[i - 1][1]) /
-                            (PULLS[i][1] - PULLS[i - 1][1]);
-
-                    float pull = PULLS[i - 1][0] +
-                            share * (PULLS[i][0] - PULLS[i - 1][0]);
-
-                    return Math.max(2f, pull);
-                }
-            }
-
-            return -1;
+            return new float[]{
+                    ball.x - diameter * (next.x - ball.x) / length,
+                    ball.y - diameter * (next.y - ball.y) / length
+            };
         }
 
-        // زاوية ميل البيضاء على الكرة المستهدفة بالدرجات
-        static float cutAngle(
-                PointF cue, List<PointF> path, float width) {
-
-            PointF ball = path.get(0);
-            PointF next = path.get(1);
-            float diameter = width * 0.0344f;
+        // زاوية القطع بإشارة (درجات): بين خط البيضاء وخط الكرة بعد الاصطدام
+        static float signedCut(
+                PointF cue, PointF ball, PointF next, float diameter) {
 
             // الدائرة على البيضاء نفسها: لا ميل
             if (cue == null || Math.hypot(
                     cue.x - ball.x, cue.y - ball.y) < diameter * 0.8f) {
+                return 0;
+            }
+
+            float[] g = ghost(ball, next, diameter);
+
+            if (g == null) {
+                return 0;
+            }
+
+            float dx = g[0] - cue.x;
+            float dy = g[1] - cue.y;
+
+            if (Math.hypot(dx, dy) < 1f) {
                 return 0;
             }
 
@@ -3217,70 +3284,137 @@ public class OverlayService extends Service {
             float ux = (next.x - ball.x) / length;
             float uy = (next.y - ball.y) / length;
 
-            // موضع البيضاء لحظة الاصطدام
-            float dx = ball.x - diameter * ux - cue.x;
-            float dy = ball.y - diameter * uy - cue.y;
-            float away = (float) Math.hypot(dx, dy);
+            double cross = dx * uy - dy * ux;
+            double dot = dx * ux + dy * uy;
 
-            if (away < 1f) {
-                return 0;
-            }
-
-            double cos = (dx * ux + dy * uy) / away;
-
-            return (float) Math.toDegrees(
-                    Math.acos(Math.max(-1, Math.min(1, cos))));
+            return (float) Math.toDegrees(Math.atan2(cross, dot));
         }
 
-        // قاعدة السحب للارتداد الواحد والارتدادين، أو -1 إذا لا توجد
-        static float bankPull(
-                List<PointF> path, float width, float cut) {
+        // زاوية ميل البيضاء على الكرة المستهدفة بالدرجات
+        static float cutAngle(
+                PointF cue, List<PointF> path, float diameter) {
 
-            float total = 0;
-            float last = 0;
-            float first = 0;
+            return Math.abs(signedCut(
+                    cue, path.get(0), path.get(1), diameter));
+        }
 
-            for (int i = 1; i < path.size(); i++) {
-                last = (float) Math.hypot(
-                        path.get(i).x - path.get(i - 1).x,
-                        path.get(i).y - path.get(i - 1).y) / width;
-                total += last;
+        // كم تبقى من طاقة الكرة بعد الارتداد عند هذه النقطة
+        // (السرعة العمودية على الحافة تنقص، والمماسية تبقى)
+        private float cushionKeep(PointF from, PointF at) {
 
-                if (i == 1) {
-                    first = last;
+            float dx = at.x - from.x;
+            float dy = at.y - from.y;
+            float length = (float) Math.hypot(dx, dy);
+            float e2 = CUSHION_SPEED * CUSHION_SPEED;
+
+            if (length < 1f) {
+                return e2;
+            }
+
+            float left = Math.min(topLeft.x, bottomRight.x);
+            float right = Math.max(topLeft.x, bottomRight.x);
+            float top = Math.min(topLeft.y, bottomRight.y);
+            float bottom = Math.max(topLeft.y, bottomRight.y);
+
+            boolean sideWall = Math.min(at.x - left, right - at.x) <
+                    Math.min(at.y - top, bottom - at.y);
+
+            float n = sideWall ? dx / length : dy / length;
+            float n2 = n * n;
+
+            return e2 * n2 + (1 - n2);
+        }
+
+        private static float legLength(List<PointF> path, int i) {
+
+            return (float) Math.hypot(
+                    path.get(i + 1).x - path.get(i).x,
+                    path.get(i + 1).y - path.get(i).y);
+        }
+
+        // الشدة اللازمة، أو -1 إذا كانت فوق الحد الأقصى
+        //   الشدة = جذر( (مسافة البيضاء + مطلوب الملونة ÷ cos²θ) ÷ CAPACITY )
+        private float pullFor(
+                List<PointF> path, float cut, float diameter) {
+
+            float width = tableWidth();
+
+            if (cut > 75) {
+                return -1;
+            }
+
+            // المسافة التي تقطعها البيضاء قبل الاصطدام
+            float before = 0;
+
+            if (cue != null) {
+
+                PointF ball = path.get(0);
+
+                if (Math.hypot(cue.x - ball.x, cue.y - ball.y)
+                        >= diameter * 0.8f) {
+
+                    float[] g = ghost(ball, path.get(1), diameter);
+
+                    if (g != null) {
+                        before = (float) Math.hypot(
+                                g[0] - cue.x, g[1] - cue.y) / width;
+                    }
                 }
             }
 
-            int bounces = path.size() - 2;
+            // نحسب من الحفرة إلى الخلف: القدرة المطلوبة عند بداية كل مقطع
+            int legs = path.size() - 1;
+            float need = legLength(path, legs - 1) / width * MARGIN;
 
-            if (cut > 52) {
+            for (int i = legs - 2; i >= 0; i--) {
+                need = need / cushionKeep(path.get(i), path.get(i + 1))
+                        + legLength(path, i) / width;
+            }
+
+            // الملونة تأخذ cos²θ من قدرة البيضاء
+            double cos = Math.cos(Math.toRadians(cut));
+            double hit = need / Math.max(0.05, cos * cos);
+            float pull = (float) Math.sqrt((before + hit) / CAPACITY);
+
+            if (pull > MAX_PULL) {
                 return -1;
             }
 
-            // الميل يقلل قوة الكرة المستهدفة
-            float share = (float) Math.cos(Math.toRadians(cut));
+            return Math.max(MIN_PULL, pull);
+        }
 
-            if (total * 1.05f > PULLS[PULLS.length - 1][1] * share) {
+        // هامش الزاوية (±درجات) لو مرت الكرة من أي مكان في فم الحفرة
+        private float cutMargin(List<PointF> path, float diameter) {
+
+            if (cue == null || path.size() != 2) {
                 return -1;
             }
 
-            if (cut > 25) {
-                return bounces == 1 && last < 0.8f ? 5f : -1;
+            PointF ball = path.get(0);
+            PointF pocket = path.get(1);
+            float length = (float) Math.hypot(
+                    pocket.x - ball.x, pocket.y - ball.y);
+
+            if (length < 1f) {
+                return -1;
             }
 
-            if (bounces == 1 && last < 0.8f && first <= 0.73f &&
-                    total * 1.05f <= PULLS[3][1] * share) {
-                return 4.5f;
-            }
+            float px = -(pocket.y - ball.y) / length;
+            float py = (pocket.x - ball.x) / length;
+            float half = diameter * 0.7f;
 
-            return 5f;
+            float s1 = signedCut(cue, ball, new PointF(
+                    pocket.x + px * half, pocket.y + py * half), diameter);
+            float s2 = signedCut(cue, ball, new PointF(
+                    pocket.x - px * half, pocket.y - py * half), diameter);
+
+            return Math.abs(s1 - s2) / 2;
         }
 
         // اتجاه خط البيضاء إلى الكرة المحددة، بالنسبة للحافة الطويلة
         private void direction(Canvas c, PointF ball) {
 
-            float width = Math.abs(bottomRight.x - topLeft.x);
-            float diameter = width * 0.0344f;
+            float diameter = ballDiameter();
 
             if (!scanned || cue == null || Math.hypot(
                     cue.x - ball.x, cue.y - ball.y) < diameter * 0.8f) {
@@ -3295,7 +3429,8 @@ public class OverlayService extends Service {
             paint.setTextSize(14 * unit);
             paint.setTextAlign(Paint.Align.CENTER);
             c.drawText(
-                    "اتجاه " + Math.round(angle) + "°",
+                    "اتجاه " + String.format(
+                            java.util.Locale.US, "%.1f", angle) + "°",
                     (topLeft.x + bottomRight.x) / 2,
                     Math.min(topLeft.y, bottomRight.y) + 22 * unit,
                     paint
@@ -3304,16 +3439,13 @@ public class OverlayService extends Service {
 
         private void advice(Canvas c, List<PointF> path) {
 
-            float width = Math.abs(bottomRight.x - topLeft.x);
-            boolean bank = path.size() > 2;
-            float cut = cutAngle(cue, path, width);
-            float pull = bank
-                    ? bankPull(path, width, cut)
-                    : pullFor(path, width);
+            float diameter = ballDiameter();
+            float cut = cutAngle(cue, path, diameter);
+            float pull = pullFor(path, cut, diameter);
 
             // خارج القاعدة: نعرض أقصى شدة بدل "لا توجد"
             if (pull < 0) {
-                pull = PULLS[PULLS.length - 1][0];
+                pull = MAX_PULL;
             }
 
             paint.setStyle(Paint.Style.FILL);
@@ -3330,11 +3462,29 @@ public class OverlayService extends Service {
             );
 
             {
+                String text;
+
+                if (cue == null) {
+                    text = "لم أجد البيضاء: الزاوية غير محسوبة";
+                } else {
+                    text = "قطع " + String.format(
+                            java.util.Locale.US, "%.1f", cut) + "°";
+
+                    if (cut < 1f) {
+                        text += " (مستقيم)";
+                    }
+
+                    float margin = cutMargin(path, diameter);
+
+                    if (margin >= 0) {
+                        text += "  ±" + String.format(
+                                java.util.Locale.US, "%.1f", margin) + "°";
+                    }
+                }
+
                 paint.setTextSize(12 * unit);
                 c.drawText(
-                        cue == null ? "لم أجد البيضاء: الزاوية غير محسوبة"
-                                : cut < 3 ? "قطع 0° (مستقيم)"
-                                : "قطع " + Math.round(cut) + "°",
+                        text,
                         (topLeft.x + bottomRight.x) / 2,
                         Math.min(topLeft.y, bottomRight.y) + 40 * unit,
                         paint
@@ -3580,8 +3730,12 @@ public class OverlayService extends Service {
             return Math.abs(bottomRight.x - topLeft.x);
         }
 
+        // قطر الكرة المقيس من آخر فحص (0 إذا لم يُقس)
+        float measuredDiameter = 0;
+
         private float ballDiameter() {
-            return tableWidth() * 0.032f;
+            return measuredDiameter > 0
+                    ? measuredDiameter : tableWidth() * 0.032f;
         }
 
         private int pocketIndex(PointF pocket) {
@@ -3682,7 +3836,7 @@ public class OverlayService extends Service {
                 return true;
             }
 
-            if (cutAngle(cue, path, tableWidth()) > 75) {
+            if (cutAngle(cue, path, d) > 75) {
                 return false;
             }
 
