@@ -41,6 +41,13 @@ public class OverlayService extends Service {
     // المسطرة بجانب عمود الشدة
     private RulerView ruler;
     private WindowManager.LayoutParams rulerParams;
+
+    // بعد القفل تُعرض المسطرة في نافذتين على جانبي عصا اللعبة (فجوة)،
+    // فلا تغطي أي نافذة منهما العصا ولا تعترض لمسها
+    private View rulerL;
+    private View rulerR;
+    private float gapStart = -1;
+    private float gapEnd = -1;
     private boolean rulerOn = false;
     private boolean editing = true;
 
@@ -2237,7 +2244,7 @@ public class OverlayService extends Service {
         // عرض النافذة: الخطوط + عمود الأرقام
         rulerParams.width = rulerBase() + ruler.extension();
 
-        if (ruler.getParent() == null) {
+        if (!rulerShowing()) {
 
             android.util.DisplayMetrics m = new android.util.DisplayMetrics();
             wm.getDefaultDisplay().getRealMetrics(m);
@@ -2245,16 +2252,91 @@ public class OverlayService extends Service {
                     getSharedPreferences("ruler", Context.MODE_PRIVATE)
                             .getFloat("x", 0.095f));
 
-            // خارج وضع الضبط لا تلتقط المسطرة أي لمسة فتصل اللمسات للعبة
-            ruler.applyTouchable();
-
-            wm.addView(ruler, rulerParams);
+            // مقفولة: نافذتان بلا لمس وبفجوة على العصا. ضبط: نافذة واحدة
+            ruler.applyMode();
         }
+    }
+
+    private boolean rulerShowing() {
+
+        return (ruler != null && ruler.getParent() != null) ||
+                (rulerL != null && rulerL.getParent() != null) ||
+                (rulerR != null && rulerR.getParent() != null);
     }
 
     private void hideRuler() {
 
         remove(ruler);
+        remove(rulerL);
+        remove(rulerR);
+
+        if (ruler != null) {
+            ruler.resetLock();
+        }
+    }
+
+    // نافذة جزء من المسطرة بين x1 وx2 على الشاشة، بلا لمس
+    private void addPart(boolean left, int x1, int x2) {
+
+        if (x2 - x1 < dp(6)) {
+            return;
+        }
+
+        WindowManager.LayoutParams p = newParams(dp(34));
+        p.width = x2 - x1;
+        p.height = WindowManager.LayoutParams.MATCH_PARENT;
+        p.x = x1;
+        p.alpha = 0.79f;
+        p.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+
+        RulerPart part = new RulerPart(this, ruler, x1 - rulerParams.x);
+
+        if (left) {
+            rulerL = part;
+        } else {
+            rulerR = part;
+        }
+
+        wm.addView(part, p);
+    }
+
+    private void addParts() {
+
+        remove(rulerL);
+        remove(rulerR);
+        rulerL = null;
+        rulerR = null;
+
+        int x = rulerParams.x;
+        int right = x + rulerParams.width;
+        int margin = dp(6);
+
+        // حافتا العصا (الفجوة) مع هامش حتى لا تلمسها الخطوط
+        float gs = Math.max(x, gapStart - margin);
+        float ge = Math.min(right - labelWidth(), gapEnd + margin);
+
+        if (ge <= gs) {
+            // لا تقع العصا ضمن المسطرة: نافذة واحدة كاملة
+            addPart(true, x, right);
+        } else {
+            addPart(true, x, (int) gs);
+            addPart(false, (int) ge, right);
+        }
+    }
+
+    private void removeParts() {
+
+        remove(rulerL);
+        remove(rulerR);
+        rulerL = null;
+        rulerR = null;
     }
 
     // تحريك المسطرة أفقيا
@@ -2264,6 +2346,28 @@ public class OverlayService extends Service {
 
         if (ruler != null && ruler.getParent() != null) {
             wm.updateViewLayout(ruler, rulerParams);
+        }
+    }
+
+    // جزء من المسطرة المقفولة: يرسم نفس المسطرة مزاحةً بمقدار offset
+    class RulerPart extends View {
+
+        private final RulerView owner;
+        private final int offset;
+
+        RulerPart(Context context, RulerView owner, int offset) {
+            super(context);
+            this.owner = owner;
+            this.offset = offset;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+
+            c.save();
+            c.translate(-offset, 0);
+            owner.drawAll(c, rulerParams.width, getHeight());
+            c.restore();
         }
     }
 
@@ -2288,10 +2392,12 @@ public class OverlayService extends Service {
         private float downY;
         private int startX;
         private boolean dragged;
+        private float startGapStart;
+        private float startGapEnd;
 
         private final Runnable lock = () -> {
             unlocked = false;
-            applyTouchable();
+            applyMode();
             invalidate();
         };
 
@@ -2322,8 +2428,19 @@ public class OverlayService extends Service {
             // الامتداد بالـdp (الافتراضي 120)
             extension = Math.round(prefs.getFloat("ext", 120f) * unit);
 
+            // مكان عصا اللعبة (الفجوة): نسبتان من عرض الشاشة
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            wm.getDefaultDisplay().getRealMetrics(dm);
+            gapStart = dm.widthPixels * prefs.getFloat("gs", 0.0625f);
+            gapEnd = dm.widthPixels * prefs.getFloat("ge", 0.094f);
+
             // أول مرة: مفتوحة للضبط
             unlocked = !prefs.contains("top") && !prefs.contains("m0");
+        }
+
+        void resetLock() {
+            removeCallbacks(lock);
+            unlocked = false;
         }
 
         int extension() {
@@ -2334,26 +2451,33 @@ public class OverlayService extends Service {
             return unlocked;
         }
 
-        // أثناء الضبط تلتقط اللمس، وبعده تمرر اللمس إلى اللعبة
-        void applyTouchable() {
+        // ضبط: نافذة واحدة تلتقط اللمس. مقفولة: نافذتان بلا لمس وبينهما العصا
+        void applyMode() {
 
             if (unlocked) {
+
+                removeParts();
+
                 rulerParams.flags &=
                         ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            } else {
-                rulerParams.flags |=
-                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            }
 
-            if (getParent() != null) {
-                wm.updateViewLayout(this, rulerParams);
+                if (getParent() == null) {
+                    wm.addView(this, rulerParams);
+                } else {
+                    wm.updateViewLayout(this, rulerParams);
+                }
+
+            } else {
+
+                remove(this);
+                addParts();
             }
         }
 
         void unlockNow() {
 
             unlocked = true;
-            applyTouchable();
+            applyMode();
             relockLater();
             invalidate();
         }
@@ -2373,6 +2497,8 @@ public class OverlayService extends Service {
             edit.putFloat("top", marks[0])
                     .putFloat("bottom", marks[5])
                     .putFloat("ext", extension / unit)
+                    .putFloat("gs", gapStart / m.widthPixels)
+                    .putFloat("ge", gapEnd / m.widthPixels)
                     .putFloat("x", (float) rulerParams.x / m.widthPixels)
                     .apply();
         }
@@ -2398,6 +2524,8 @@ public class OverlayService extends Service {
                 downY = e.getRawY();
                 startX = rulerParams.x;
                 startWidth = rulerParams.width;
+                startGapStart = gapStart;
+                startGapEnd = gapEnd;
                 System.arraycopy(marks, 0, startMarks, 0, 6);
                 dragged = false;
                 removeCallbacks(lock);
@@ -2413,7 +2541,23 @@ public class OverlayService extends Service {
                 float leftX = 14 * unit;
                 float leftY = marks[0] * getHeight();
 
-                if (Math.abs(x - gripX) < 28 * unit &&
+                // مقبضا حافتي العصا فوق الخط الأول
+                float capY = marks[0] * getHeight() - 24 * unit;
+                float capL = gapStart - rulerParams.x;
+                float capR = gapEnd - rulerParams.x;
+
+                if (Math.abs(y - capY) < 28 * unit &&
+                        Math.abs(x - capL) < 28 * unit &&
+                        Math.abs(x - capL) <= Math.abs(x - capR)) {
+
+                    part = -3;
+
+                } else if (Math.abs(y - capY) < 28 * unit &&
+                        Math.abs(x - capR) < 28 * unit) {
+
+                    part = -4;
+
+                } else if (Math.abs(x - gripX) < 28 * unit &&
                         Math.abs(y - gripY) < 28 * unit) {
 
                     part = -1;
@@ -2467,6 +2611,18 @@ public class OverlayService extends Service {
                         rulerParams.width = width;
                         extension = width - rulerBase();
                         wm.updateViewLayout(this, rulerParams);
+
+                    } else if (part == -3) {
+
+                        // حافة العصا اليسرى
+                        gapStart = Math.max(0, Math.min(gapEnd - dp(20),
+                                startGapStart + dx));
+
+                    } else if (part == -4) {
+
+                        // حافة العصا اليمنى
+                        gapEnd = Math.max(gapStart + dp(20),
+                                startGapEnd + dx);
 
                     } else if (part == -2) {
 
@@ -2546,8 +2702,12 @@ public class OverlayService extends Service {
         @Override
         protected void onDraw(Canvas c) {
 
-            float w = getWidth();
-            float h = getHeight();
+            drawAll(c, getWidth(), getHeight());
+        }
+
+        // يرسم المسطرة كاملة بعرض w (تستعمله النافذتان المقفولتان أيضا)
+        void drawAll(Canvas c, float w, float h) {
+
             float y0 = marks[0] * h;
             float y5 = marks[5] * h;
 
@@ -2620,6 +2780,30 @@ public class OverlayService extends Service {
                                 Color.YELLOW, Color.BLACK, false);
                     }
                 }
+            }
+
+            // أثناء الضبط: حافتا العصا وبينهما الفجوة التي لا تُرسم فيها خطوط
+            if (unlocked) {
+
+                float gl = gapStart - rulerParams.x;
+                float gr = gapEnd - rulerParams.x;
+                float cy = y0 - 24 * unit;
+
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.argb(70, 255, 255, 255));
+                c.drawRect(gl, y0 - 14 * unit, gr, y5 + 14 * unit, paint);
+
+                paint.setColor(Color.YELLOW);
+                paint.setStrokeWidth(2 * unit);
+                c.drawLine(gl, cy, gl, y5 + 14 * unit, paint);
+                c.drawLine(gr, cy, gr, y5 + 14 * unit, paint);
+                c.drawCircle(gl, cy, 8 * unit, paint);
+                c.drawCircle(gr, cy, 8 * unit, paint);
+
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(Color.BLACK);
+                c.drawCircle(gl, cy, 8 * unit, paint);
+                c.drawCircle(gr, cy, 8 * unit, paint);
             }
 
             // مقبض الطول أثناء الضبط
