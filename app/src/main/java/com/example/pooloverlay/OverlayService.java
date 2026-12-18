@@ -41,8 +41,6 @@ public class OverlayService extends Service {
     // المسطرة بجانب عمود الشدة
     private RulerView ruler;
     private WindowManager.LayoutParams rulerParams;
-    private View rulerHandle;
-    private WindowManager.LayoutParams handleParams;
     private boolean rulerOn = false;
     private boolean editing = true;
 
@@ -2063,14 +2061,23 @@ public class OverlayService extends Service {
                 Color.rgb(69, 90, 100),
                 v -> {
 
-                    rulerOn = !rulerOn;
-                    paintButton((Button) v, Color.rgb(69, 90, 100), rulerOn);
+                    // الضغطات: إظهار ← ضبط (بدل اللمس المباشر) ← إخفاء
+                    if (!rulerOn) {
 
-                    if (rulerOn) {
+                        rulerOn = true;
                         showRuler();
+
+                    } else if (ruler != null && !ruler.isUnlocked()) {
+
+                        ruler.unlockNow();
+
                     } else {
+
+                        rulerOn = false;
                         hideRuler();
                     }
+
+                    paintButton((Button) v, Color.rgb(69, 90, 100), rulerOn);
                 }
         );
 
@@ -2190,6 +2197,16 @@ public class OverlayService extends Service {
         }
     }
 
+    // عمود الأرقام على يمين الخطوط (خارج المستطيلات)
+    private int labelWidth() {
+        return dp(44);
+    }
+
+    // أصغر عرض للنافذة: عمود الأرقام + شريط الخطوط
+    private int rulerBase() {
+        return labelWidth() + dp(34);
+    }
+
     private void showRuler() {
 
         if (rulerParams == null) {
@@ -2208,69 +2225,12 @@ public class OverlayService extends Service {
             }
         }
 
-        if (handleParams == null) {
-
-            // شريط صغير يلتقط الضغطتين لفتح الضبط، والخطوط الطويلة فوقه
-            // لا تلتقط لمسا إلا أثناء الضبط، فيصل السحب إلى اللعبة
-            handleParams = newParams(dp(34));
-            handleParams.height =
-                    WindowManager.LayoutParams.MATCH_PARENT;
-            handleParams.flags |=
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS |
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-
-            if (Build.VERSION.SDK_INT >= 28) {
-                handleParams.layoutInDisplayCutoutMode =
-                        WindowManager.LayoutParams
-                                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            }
-        }
-
         if (ruler == null) {
             ruler = new RulerView(this);
         }
 
-        // عرض النافذة: الشريط الأيسر + الجزء الممتد من الخطوط
-        rulerParams.width = dp(34) + ruler.extension();
-
-        if (rulerHandle == null) {
-
-            rulerHandle = new View(this);
-
-            rulerHandle.setOnTouchListener(new View.OnTouchListener() {
-
-                private float downX;
-                private float downY;
-                private long tappedAt;
-
-                @Override
-                public boolean onTouch(View v, MotionEvent e) {
-
-                    if (e.getAction() == MotionEvent.ACTION_DOWN) {
-
-                        downX = e.getRawX();
-                        downY = e.getRawY();
-
-                    } else if (e.getAction() == MotionEvent.ACTION_UP &&
-                            Math.hypot(e.getRawX() - downX,
-                                    e.getRawY() - downY) < dp(8)) {
-
-                        // ضغطتان متتاليتان تفتحان الضبط
-                        if (e.getEventTime() - tappedAt < 450) {
-                            tappedAt = 0;
-
-                            if (ruler != null) {
-                                ruler.unlockNow();
-                            }
-                        } else {
-                            tappedAt = e.getEventTime();
-                        }
-                    }
-
-                    return true;
-                }
-            });
-        }
+        // عرض النافذة: الخطوط + عمود الأرقام
+        rulerParams.width = rulerBase() + ruler.extension();
 
         if (ruler.getParent() == null) {
 
@@ -2279,14 +2239,9 @@ public class OverlayService extends Service {
             rulerParams.x = (int) (m.widthPixels *
                     getSharedPreferences("ruler", Context.MODE_PRIVATE)
                             .getFloat("x", 0.095f));
-            handleParams.x = rulerParams.x + rulerParams.width - dp(34);
 
+            // خارج وضع الضبط لا تلتقط المسطرة أي لمسة فتصل اللمسات للعبة
             ruler.applyTouchable();
-
-            // الشريط أولا ثم الخطوط فوقه
-            if (rulerHandle.getParent() == null) {
-                wm.addView(rulerHandle, handleParams);
-            }
 
             wm.addView(ruler, rulerParams);
         }
@@ -2295,21 +2250,15 @@ public class OverlayService extends Service {
     private void hideRuler() {
 
         remove(ruler);
-        remove(rulerHandle);
     }
 
-    // تحريك المسطرة أفقيا: النافذتان معا
+    // تحريك المسطرة أفقيا
     private void moveRuler(int x) {
 
         rulerParams.x = x;
-        handleParams.x = x + rulerParams.width - dp(34);
 
         if (ruler != null && ruler.getParent() != null) {
             wm.updateViewLayout(ruler, rulerParams);
-        }
-
-        if (rulerHandle != null && rulerHandle.getParent() != null) {
-            wm.updateViewLayout(rulerHandle, handleParams);
         }
     }
 
@@ -2374,6 +2323,10 @@ public class OverlayService extends Service {
 
         int extension() {
             return extension;
+        }
+
+        boolean isUnlocked() {
+            return unlocked;
         }
 
         // أثناء الضبط تلتقط اللمس، وبعده تمرر اللمس إلى اللعبة
@@ -2448,7 +2401,7 @@ public class OverlayService extends Service {
                 float y = e.getY();
 
                 // مقبض الطول عند نهاية الخط الأول
-                float gripX = getWidth() - 14 * unit;
+                float gripX = getWidth() - labelWidth() - 14 * unit;
                 float gripY = marks[5] * getHeight() + 18 * unit;
 
                 // مقبض الطرف الأيسر تحت الخط الأخير
@@ -2500,34 +2453,26 @@ public class OverlayService extends Service {
                                 new android.util.DisplayMetrics();
                         wm.getDefaultDisplay().getRealMetrics(m);
 
-                        int minWidth = dp(34) + dp(30);
+                        int minWidth = rulerBase() + dp(30);
                         int maxWidth = Math.max(minWidth,
                                 m.widthPixels - rulerParams.x);
                         int width = Math.max(minWidth, Math.min(maxWidth,
                                 startWidth + (int) dx));
 
                         rulerParams.width = width;
-                        extension = width - dp(34);
+                        extension = width - rulerBase();
                         wm.updateViewLayout(this, rulerParams);
-
-                        // شريط الضغطتين عند الطرف الأيمن
-                        handleParams.x = rulerParams.x + width - dp(34);
-
-                        if (rulerHandle != null &&
-                                rulerHandle.getParent() != null) {
-                            wm.updateViewLayout(rulerHandle, handleParams);
-                        }
 
                     } else if (part == -2) {
 
                         // تمديد الخطوط نحو اليسار: الطرف الأيمن ثابت
-                        int minWidth = dp(34) + dp(30);
+                        int minWidth = rulerBase() + dp(30);
                         int right = startX + startWidth;
                         int newX = Math.max(0, Math.min(right - minWidth,
                                 startX + (int) dx));
 
                         rulerParams.width = right - newX;
-                        extension = rulerParams.width - dp(34);
+                        extension = rulerParams.width - rulerBase();
                         moveRuler(newX);
 
                     } else if (part >= 1) {
@@ -2570,18 +2515,27 @@ public class OverlayService extends Service {
             return true;
         }
 
-        // رقم بلونه وحد بلون آخر ليُقرأ فوق أي خلفية
-        private void number(Canvas c, String text, float x, float y,
-                            int color, int outline) {
+        // صندوق رقم في عمود الأرقام خارج الخطوط: مركزه cy وارتفاعه box
+        private void label(Canvas c, String text, float left, float cy,
+                           float box, int background, int color,
+                           boolean bold) {
 
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(3 * unit);
-            paint.setColor(outline);
-            c.drawText(text, x, y, paint);
+            paint.setFakeBoldText(bold);
+            paint.setTextAlign(Paint.Align.CENTER);
+
+            float width = Math.max(box, paint.measureText(text) + 8 * unit);
+            float half = box / 2f;
 
             paint.setStyle(Paint.Style.FILL);
+            paint.setColor(background);
+            c.drawRoundRect(left, cy - half, left + width, cy + half,
+                    4 * unit, 4 * unit, paint);
+
             paint.setColor(color);
-            c.drawText(text, x, y, paint);
+            c.drawText(text, left + width / 2f,
+                    cy + paint.getTextSize() * 0.35f, paint);
+
+            paint.setFakeBoldText(false);
         }
 
         @Override
@@ -2591,6 +2545,9 @@ public class OverlayService extends Service {
             float h = getHeight();
             float y0 = marks[0] * h;
             float y5 = marks[5] * h;
+
+            // الخطوط تنتهي عند lineEnd، وبعدها عمود الأرقام خارج المستطيلات
+            float lineEnd = w - labelWidth();
 
             paint.setStyle(Paint.Style.FILL);
 
@@ -2604,58 +2561,59 @@ public class OverlayService extends Service {
 
             paint.setColor(lineColor);
             paint.setStrokeWidth(unit);
-            c.drawLine(w - unit, y0, w - unit, y5, paint);
+            c.drawLine(lineEnd, y0, lineEnd, y5, paint);
 
-            // المسطرة معكوسة: الأرقام عند الطرف الأيمن والخطوط تمتد لليسار
-            paint.setTextAlign(Paint.Align.RIGHT);
-
-            // حجم كل الأرقام = ارتفاع أصغر مستطيل بين فاصلين
+            // ارتفاع أصغر مستطيل بين فاصلين: يحدد حجم كل الأرقام
             float rect = Float.MAX_VALUE;
 
             for (int i = 0; i < 5; i++) {
                 rect = Math.min(rect, (marks[i + 1] - marks[i]) * h / 4f);
             }
 
-            float size = Math.max(7 * unit, Math.min(18 * unit, rect * 1.2f));
-            paint.setTextSize(size);
+            float box = Math.max(10 * unit, Math.min(24 * unit, rect - 2 * unit));
+            paint.setTextSize(box * 0.75f);
+
+            float left = lineEnd + 4 * unit;
 
             for (int i = 0; i < 6; i++) {
 
                 float y = marks[i] * h;
 
-                // الخط الرئيسي على كامل الطول، ورقمه من اليسار (يبقى دائما)
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(lineColor);
                 paint.setStrokeWidth(2 * unit);
-                c.drawLine(0, y, w, y, paint);
+                c.drawLine(0, y, lineEnd, y, paint);
 
-                // الوحدات: أسود غليظ بحد أبيض (بدون الرقم 5)
+                // المستطيل الذي فوق الخط (الأول يستعير مستطيل أول فترة)
+                float q = (i == 0 ? marks[1] - marks[0]
+                        : marks[i] - marks[i - 1]) * h / 4f;
+
+                // الوحدات: صندوق أسود برقم أبيض غليظ (بدون الرقم 5)
                 if (i < 5) {
-                    paint.setFakeBoldText(true);
-                    number(c, String.valueOf(i), w - 4 * unit, y - 3 * unit,
-                            Color.BLACK, Color.WHITE);
-                    paint.setFakeBoldText(false);
+                    label(c, String.valueOf(i), left, y - q / 2f, box,
+                            Color.BLACK, Color.WHITE, true);
                 }
 
                 // الخطوط الرفيعة بين كل علامتين، بعد القفل فقط
                 if (!unlocked && i < 5) {
 
                     float next = marks[i + 1] * h;
+                    float step = (next - y) / 4f;
 
                     for (int j = 1; j < 4; j++) {
 
-                        float yy = y + (next - y) * j / 4f;
+                        float yy = y + step * j;
                         paint.setStyle(Paint.Style.FILL);
                         paint.setColor(Color.YELLOW);
                         paint.setStrokeWidth(unit);
-                        c.drawLine(0, yy, w, yy, paint);
+                        c.drawLine(0, yy, lineEnd, yy, paint);
 
                         // قيمة الفاصل بعد حسابها من موضع العلامتين
                         String value = i + (j == 1 ? ".25"
                                 : j == 2 ? ".5" : ".75");
 
-                        number(c, value, w - 4 * unit, yy - 3 * unit,
-                                Color.YELLOW, Color.BLACK);
+                        label(c, value, left, yy - step / 2f, box,
+                                Color.YELLOW, Color.BLACK, false);
                     }
                 }
             }
@@ -2663,7 +2621,7 @@ public class OverlayService extends Service {
             // مقبض الطول أثناء الضبط
             if (unlocked) {
 
-                float gx = w - 14 * unit;
+                float gx = w - labelWidth() - 14 * unit;
                 float gy = y5 + 18 * unit;
 
                 paint.setStyle(Paint.Style.FILL);
