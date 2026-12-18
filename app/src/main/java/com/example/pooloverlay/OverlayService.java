@@ -2212,6 +2212,11 @@ public class OverlayService extends Service {
         if (rulerParams == null) {
 
             rulerParams = newParams(dp(34));
+
+            // أندرويد 12+ يحجب اللمس عن اللعبة إن مرّ عبر نافذة معتمة:
+            // شفافية 0.8 أو أقل تسمح بمروره
+            rulerParams.alpha = 0.79f;
+
             rulerParams.height =
                     WindowManager.LayoutParams.MATCH_PARENT;
             rulerParams.flags |=
@@ -2556,8 +2561,7 @@ public class OverlayService extends Service {
                 c.drawRect(0, y0 - 14 * unit, w, y5 + 14 * unit, paint);
             }
 
-            int lineColor = unlocked ? Color.YELLOW
-                    : Color.argb(235, 255, 255, 255);
+            int lineColor = unlocked ? Color.YELLOW : Color.BLACK;
 
             paint.setColor(lineColor);
             paint.setStrokeWidth(unit);
@@ -2581,7 +2585,7 @@ public class OverlayService extends Service {
 
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(lineColor);
-                paint.setStrokeWidth(2 * unit);
+                paint.setStrokeWidth(1.5f * unit);
                 c.drawLine(0, y, lineEnd, y, paint);
 
                 // المستطيل الذي فوق الخط (الأول يستعير مستطيل أول فترة)
@@ -2605,7 +2609,7 @@ public class OverlayService extends Service {
                         float yy = y + step * j;
                         paint.setStyle(Paint.Style.FILL);
                         paint.setColor(Color.YELLOW);
-                        paint.setStrokeWidth(unit);
+                        paint.setStrokeWidth(0.8f * unit);
                         c.drawLine(0, yy, lineEnd, yy, paint);
 
                         // قيمة الفاصل بعد حسابها من موضع العلامتين
