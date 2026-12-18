@@ -459,7 +459,7 @@ public class OverlayService extends Service {
                     this,
                     CHANNEL_ID
             )
-                    .setContentTitle("Pool Overlay")
+                    .setContentTitle("DzakariaJ")
                     .setContentText("التقاط الشاشة نشط")
                     .setSmallIcon(
                             android.R.drawable.ic_menu_camera
@@ -469,7 +469,7 @@ public class OverlayService extends Service {
         } else {
 
             notification = new Notification.Builder(this)
-                    .setContentTitle("Pool Overlay")
+                    .setContentTitle("DzakariaJ")
                     .setContentText("التقاط الشاشة نشط")
                     .setSmallIcon(
                             android.R.drawable.ic_menu_camera
@@ -2451,10 +2451,19 @@ public class OverlayService extends Service {
                 float gripX = getWidth() - 14 * unit;
                 float gripY = marks[0] * getHeight();
 
+                // مقبض الطرف الأيسر تحت الخط الأخير
+                float leftX = 14 * unit;
+                float leftY = marks[5] * getHeight() + 18 * unit;
+
                 if (Math.abs(x - gripX) < 28 * unit &&
                         Math.abs(y - gripY) < 28 * unit) {
 
                     part = -1;
+
+                } else if (Math.abs(x - leftX) < 28 * unit &&
+                        Math.abs(y - leftY) < 28 * unit) {
+
+                    part = -2;
 
                 } else {
 
@@ -2500,6 +2509,18 @@ public class OverlayService extends Service {
                         rulerParams.width = width;
                         extension = width - dp(34);
                         wm.updateViewLayout(this, rulerParams);
+
+                    } else if (part == -2) {
+
+                        // تمديد الخطوط نحو اليسار: الطرف الأيمن ثابت
+                        int minWidth = dp(34) + dp(30);
+                        int right = startX + startWidth;
+                        int newX = Math.max(0, Math.min(right - minWidth,
+                                startX + (int) dx));
+
+                        rulerParams.width = right - newX;
+                        extension = rulerParams.width - dp(34);
+                        moveRuler(newX);
 
                     } else if (part >= 1) {
 
@@ -2622,6 +2643,18 @@ public class OverlayService extends Service {
                 paint.setStrokeWidth(2 * unit);
                 paint.setColor(Color.BLACK);
                 c.drawCircle(gx, y0, 9 * unit, paint);
+
+                float lx = 14 * unit;
+                float ly = y5 + 18 * unit;
+
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.YELLOW);
+                c.drawCircle(lx, ly, 9 * unit, paint);
+
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(2 * unit);
+                paint.setColor(Color.BLACK);
+                c.drawCircle(lx, ly, 9 * unit, paint);
 
                 paint.setStyle(Paint.Style.FILL);
             }
@@ -4164,7 +4197,9 @@ public class OverlayService extends Service {
         private void lane(Canvas c, PointF a, PointF b, int color) {
 
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(ballDiameter());
+            // الكرة التي يبعد مركزها أقل من قطر عن مركز المسار تُصاب،
+            // فعرض الممر قطران ليغطي كل ما سيصطدم بطرفه
+            paint.setStrokeWidth(ballDiameter() * 2f);
             paint.setColor(Color.argb(65, Color.red(color),
                     Color.green(color), Color.blue(color)));
             c.drawLine(a.x, a.y, b.x, b.y, paint);
