@@ -2570,12 +2570,13 @@ public class OverlayService extends Service {
             return true;
         }
 
-        // رقم أبيض بحد أسود ليُقرأ فوق أي خلفية
-        private void number(Canvas c, String text, float x, float y, int color) {
+        // رقم بلونه وحد بلون آخر ليُقرأ فوق أي خلفية
+        private void number(Canvas c, String text, float x, float y,
+                            int color, int outline) {
 
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(3 * unit);
-            paint.setColor(Color.BLACK);
+            paint.setColor(outline);
             c.drawText(text, x, y, paint);
 
             paint.setStyle(Paint.Style.FILL);
@@ -2607,7 +2608,16 @@ public class OverlayService extends Service {
 
             // المسطرة معكوسة: الأرقام عند الطرف الأيمن والخطوط تمتد لليسار
             paint.setTextAlign(Paint.Align.RIGHT);
-            paint.setTextSize(11 * unit);
+
+            // حجم كل الأرقام = ارتفاع أصغر مستطيل بين فاصلين
+            float rect = Float.MAX_VALUE;
+
+            for (int i = 0; i < 5; i++) {
+                rect = Math.min(rect, (marks[i + 1] - marks[i]) * h / 4f);
+            }
+
+            float size = Math.max(7 * unit, Math.min(18 * unit, rect * 1.2f));
+            paint.setTextSize(size);
 
             for (int i = 0; i < 6; i++) {
 
@@ -2619,8 +2629,13 @@ public class OverlayService extends Service {
                 paint.setStrokeWidth(2 * unit);
                 c.drawLine(0, y, w, y, paint);
 
-                number(c, String.valueOf(i), w - 4 * unit, y - 4 * unit,
-                        unlocked ? Color.YELLOW : Color.WHITE);
+                // الوحدات: أسود غليظ بحد أبيض (بدون الرقم 5)
+                if (i < 5) {
+                    paint.setFakeBoldText(true);
+                    number(c, String.valueOf(i), w - 4 * unit, y - 3 * unit,
+                            Color.BLACK, Color.WHITE);
+                    paint.setFakeBoldText(false);
+                }
 
                 // الخطوط الرفيعة بين كل علامتين، بعد القفل فقط
                 if (!unlocked && i < 5) {
@@ -2631,10 +2646,16 @@ public class OverlayService extends Service {
 
                         float yy = y + (next - y) * j / 4f;
                         paint.setStyle(Paint.Style.FILL);
-                        paint.setColor(Color.argb(
-                                j == 2 ? 170 : 120, 255, 255, 255));
+                        paint.setColor(Color.YELLOW);
                         paint.setStrokeWidth(unit);
                         c.drawLine(0, yy, w, yy, paint);
+
+                        // قيمة الفاصل بعد حسابها من موضع العلامتين
+                        String value = i + (j == 1 ? ".25"
+                                : j == 2 ? ".5" : ".75");
+
+                        number(c, value, w - 4 * unit, yy - 3 * unit,
+                                Color.YELLOW, Color.BLACK);
                     }
                 }
             }
