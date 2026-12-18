@@ -2279,7 +2279,7 @@ public class OverlayService extends Service {
             rulerParams.x = (int) (m.widthPixels *
                     getSharedPreferences("ruler", Context.MODE_PRIVATE)
                             .getFloat("x", 0.095f));
-            handleParams.x = rulerParams.x;
+            handleParams.x = rulerParams.x + rulerParams.width - dp(34);
 
             ruler.applyTouchable();
 
@@ -2302,7 +2302,7 @@ public class OverlayService extends Service {
     private void moveRuler(int x) {
 
         rulerParams.x = x;
-        handleParams.x = x;
+        handleParams.x = x + rulerParams.width - dp(34);
 
         if (ruler != null && ruler.getParent() != null) {
             wm.updateViewLayout(ruler, rulerParams);
@@ -2449,11 +2449,11 @@ public class OverlayService extends Service {
 
                 // مقبض الطول عند نهاية الخط الأول
                 float gripX = getWidth() - 14 * unit;
-                float gripY = marks[0] * getHeight();
+                float gripY = marks[5] * getHeight() + 18 * unit;
 
                 // مقبض الطرف الأيسر تحت الخط الأخير
                 float leftX = 14 * unit;
-                float leftY = marks[5] * getHeight() + 18 * unit;
+                float leftY = marks[0] * getHeight();
 
                 if (Math.abs(x - gripX) < 28 * unit &&
                         Math.abs(y - gripY) < 28 * unit) {
@@ -2509,6 +2509,14 @@ public class OverlayService extends Service {
                         rulerParams.width = width;
                         extension = width - dp(34);
                         wm.updateViewLayout(this, rulerParams);
+
+                        // شريط الضغطتين عند الطرف الأيمن
+                        handleParams.x = rulerParams.x + width - dp(34);
+
+                        if (rulerHandle != null &&
+                                rulerHandle.getParent() != null) {
+                            wm.updateViewLayout(rulerHandle, handleParams);
+                        }
 
                     } else if (part == -2) {
 
@@ -2595,9 +2603,10 @@ public class OverlayService extends Service {
 
             paint.setColor(lineColor);
             paint.setStrokeWidth(unit);
-            c.drawLine(unit, y0, unit, y5, paint);
+            c.drawLine(w - unit, y0, w - unit, y5, paint);
 
-            paint.setTextAlign(Paint.Align.LEFT);
+            // المسطرة معكوسة: الأرقام عند الطرف الأيمن والخطوط تمتد لليسار
+            paint.setTextAlign(Paint.Align.RIGHT);
             paint.setTextSize(11 * unit);
 
             for (int i = 0; i < 6; i++) {
@@ -2610,7 +2619,7 @@ public class OverlayService extends Service {
                 paint.setStrokeWidth(2 * unit);
                 c.drawLine(0, y, w, y, paint);
 
-                number(c, String.valueOf(i), 4 * unit, y - 4 * unit,
+                number(c, String.valueOf(i), w - 4 * unit, y - 4 * unit,
                         unlocked ? Color.YELLOW : Color.WHITE);
 
                 // الخطوط الرفيعة بين كل علامتين، بعد القفل فقط
@@ -2634,18 +2643,19 @@ public class OverlayService extends Service {
             if (unlocked) {
 
                 float gx = w - 14 * unit;
+                float gy = y5 + 18 * unit;
 
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.YELLOW);
-                c.drawCircle(gx, y0, 9 * unit, paint);
+                c.drawCircle(gx, gy, 9 * unit, paint);
 
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(2 * unit);
                 paint.setColor(Color.BLACK);
-                c.drawCircle(gx, y0, 9 * unit, paint);
+                c.drawCircle(gx, gy, 9 * unit, paint);
 
                 float lx = 14 * unit;
-                float ly = y5 + 18 * unit;
+                float ly = y0;
 
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.YELLOW);
@@ -4197,9 +4207,8 @@ public class OverlayService extends Service {
         private void lane(Canvas c, PointF a, PointF b, int color) {
 
             paint.setStyle(Paint.Style.STROKE);
-            // الكرة التي يبعد مركزها أقل من قطر عن مركز المسار تُصاب،
-            // فعرض الممر قطران ليغطي كل ما سيصطدم بطرفه
-            paint.setStrokeWidth(ballDiameter() * 2f);
+            // عرض الممر قطر الكرة، يبدأ من مركزها
+            paint.setStrokeWidth(ballDiameter());
             paint.setColor(Color.argb(65, Color.red(color),
                     Color.green(color), Color.blue(color)));
             c.drawLine(a.x, a.y, b.x, b.y, paint);
